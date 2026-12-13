@@ -9,12 +9,14 @@
     "build": "vite build",
     "preview": "vite preview --host",
     "predev": "node scripts/copy-ocr.js",
-    "prebuild": "node scripts/copy-ocr.js"
+    "prebuild": "node scripts/copy-ocr.js",
+    "fingerprints": "node scripts/build-fingerprints.mjs"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
   "devDependencies": {
+    "sharp": "^0.35.6",
     "vite": "^8.4.2"
   },
   "dependencies": {

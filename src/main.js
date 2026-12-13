@@ -4,6 +4,7 @@ import * as sf from './scryfall.js';
 import * as ocr from './ocr.js';
 import { cleanName, parseCollectorInfo } from './parse.js';
 import { toCsv, toXlsxBlob, deliver } from './export.js';
+import { loadArtDb, matchArt } from './artmatch.js';
 
 const view = document.getElementById('view');
 const sheetRoot = document.getElementById('sheet');
@@ -166,6 +167,7 @@ async function renderScan() {
   }
   ocr.warmUp().catch(() => {});
   sf.loadSetCodes().catch(() => {});
+  loadArtDb();
 
   async function scanOnce() {
     if (busy || !video.videoWidth) return null;
@@ -189,23 +191,53 @@ async function renderScan() {
         const nameText = await ocr.readNameLine(crops.name);
         return { crops, bottomText, readSet, nameText, name: cleanName(nameText), ...info };
       };
-      let r = await readCrops(await ocr.captureSharpest(video, guide));
-      // If the card outline it found gave nothing readable, try the on-screen frame instead.
-      if (!r.direct && !r.name && !r.set && !r.number && r.crops.located === 'edges') {
-        r = await readCrops({ located: 'frame', ...ocr.regionsFromRect(video, ocr.guideInVideo(video, guide)) });
+      const shot = await ocr.captureSharpest(video, guide);
+      log.located = shot.located;
+      log.sharpness = shot.sharpness;
+      if (snapshotsOn()) log.snapshots = { name: ocr.snapshot(shot.name), bottom: ocr.snapshot(shot.bottom) };
+
+      // 1. Recognize the art. The small print is then only needed to choose between printings with the same art.
+      let found = null;
+      const art = await matchArt(video, shot.card).catch(() => null);
+      if (art) log.art = { confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3) };
+      if (art && art.confident) {
+        const b = art.candidates[0];
+        const base = await sf.cardBySetNumber(b.set, b.number).catch(() => null);
+        if (base) {
+          let pick = await sf.pickSameArtPrinting(base, null, null);
+          if (pick.options.length > 1) {
+            const bottomText = await ocr.readBottomText(shot.bottom);
+            const info = parseCollectorInfo(bottomText);
+            const readSet = info.set;
+            if (info.set) info.set = await sf.correctSetCode(info.set);
+            Object.assign(log, { bottomText, parsed: { ...info, readSet } });
+            pick = await sf.pickSameArtPrinting(base, info.set, info.number);
+          }
+          found = pick.card
+            ? { card: pick.card, confidence: pick.options.length > 1 ? 'art+print' : 'art' }
+            : { card: pick.options[0], confidence: 'art-guess', options: pick.options };
+        }
       }
-      const { crops, nameText, bottomText, name, set, number } = r;
-      log.located = crops.located;
-      log.sharpness = crops.sharpness;
-      if (snapshotsOn()) log.snapshots = { name: ocr.snapshot(crops.name), bottom: ocr.snapshot(crops.bottom) };
+
+      // 2. Otherwise read the text: small print first, the title only if needed.
+      if (!found) {
+        let r = await readCrops(shot);
+        // If the card outline it found gave nothing readable, try the on-screen frame instead.
+        if (!r.direct && !r.name && !r.set && !r.number && r.crops.located === 'edges') {
+          r = await readCrops({ located: 'frame', ...ocr.regionsFromRect(video, ocr.guideInVideo(video, guide)) });
+        }
+        const { nameText, bottomText, name, set, number } = r;
+        Object.assign(log, { nameText, bottomText, parsed: { name, set, number, readSet: r.readSet } });
+        found = r.direct ? { card: r.direct, confidence: 'direct' } : await sf.identify({ name, set, number });
+        if (!found) log.failName = name;
+      }
       log.readMs = Math.round(performance.now() - t0);
-      Object.assign(log, { nameText, bottomText, parsed: { name, set, number, readSet: r.readSet } });
-      const found = r.direct ? { card: r.direct, confidence: 'direct' } : await sf.identify({ name, set, number });
       log.totalMs = Math.round(performance.now() - t0);
-      log.match = found ? { ...cardRef(found.card), how: { direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
+      log.match = found ? { ...cardRef(found.card), how: { art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
       if (!found) {
         if (auto) return null; // keep showing the last card added; Auto quietly tries again
+        const name = log.failName;
         status.innerHTML = `${esc(name ? `Couldn't match “${name}”.` : 'Couldn’t read the card. Hold it flat and fill the frame.')} <a href="#/search${logId ? `?log=${logId}` : ''}">Search instead</a>`;
         return null;
       }
@@ -223,7 +255,7 @@ async function renderScan() {
 
   scanBtn.onclick = async () => {
     const found = await scanOnce();
-    if (found && alive) openCardSheet(found.card, { listId: currentListId(), logId: found.logId, note: found.confidence === 'name' ? 'Matched by name only. Check the set below.' : found.confidence === 'number' ? 'Matched by the set code and number (the name was hard to read). Check it’s right.' : '' });
+    if (found && alive) openCardSheet(found.card, { listId: currentListId(), logId: found.logId, options: found.options, note: found.options ? `This art was printed ${found.options.length} times. Tap yours below.` : found.confidence === 'name' ? 'Matched by name only. Check the set below.' : found.confidence === 'number' ? 'Matched by the set code and number (the name was hard to read). Check it’s right.' : '' });
   };
 
   // Auto mode: wait for a new card to be set down and held still, read it, add it, beep, repeat.
@@ -277,7 +309,14 @@ async function renderScan() {
       flash.classList.remove('go');
       void flash.offsetWidth;
       flash.classList.add('go');
-      status.innerHTML = `<span class="pill"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
+      if (found.options) {
+        status.innerHTML = `<button class="pill guess"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set.toUpperCase())}? Set guessed. Tap to pick yours</button>`;
+        const card = found.card;
+        const options = found.options;
+        status.querySelector('button').onclick = () => openCardSheet(card, { fixEntryId: entry.id, options, note: `This art was printed ${options.length} times. Tap yours.` });
+      } else {
+        status.innerHTML = `<span class="pill"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
+      }
       status.classList.add('added');
       showRecent(entry, finish);
     }, 150);
@@ -292,7 +331,7 @@ function closeSheet() {
 
 // logId: the scan that found this card (to note whether it was right). fromSearch: the scan failed and the user searched.
 // fixEntryId: the user is replacing a wrongly scanned saved card.
-async function openCardSheet(card, { listId, note = '', logId = null, fromSearch = false, fixEntryId = null } = {}) {
+async function openCardSheet(card, { listId, note = '', logId = null, fromSearch = false, fixEntryId = null, options = null } = {}) {
   const originalId = card.id;
   let summary = sf.summarize(card);
   let finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
@@ -352,14 +391,14 @@ async function openCardSheet(card, { listId, note = '', logId = null, fromSearch
       closeSheet();
       toast(`Added ${qty} × ${summary.name}`);
     };
-    document.getElementById('prints').onclick = async () => {
+    const showPrints = async (list) => {
       const grid = document.getElementById('printGrid');
       grid.innerHTML = '<p class="muted">Loading printings…</p>';
-      const all = await sf.printings(card);
+      const all = list || (await sf.printings(card));
       grid.innerHTML = `<h3>Pick the printing</h3><div class="grid">${all
         .map((c, i) => {
           const s = sf.summarize(c);
-          return `<button class="print" data-i="${i}"><img src="${esc(s.imageSmall)}" alt="" loading="lazy"><span>${esc(s.set)} #${esc(s.collectorNumber)}<br>${money(sf.priceUsd(s.prices, 'nonfoil') ?? sf.priceUsd(s.prices, 'foil'))}</span></button>`;
+          return `<button class="print ${c.id === card.id ? 'on' : ''}" data-i="${i}"><img src="${esc(s.imageSmall)}" alt="" loading="lazy"><span>${esc(s.setName)}<br>${esc(s.set)} #${esc(s.collectorNumber)} · ${money(sf.priceUsd(s.prices, 'nonfoil') ?? sf.priceUsd(s.prices, 'foil'))}</span></button>`;
         })
         .join('')}</div>`;
       grid.querySelectorAll('[data-i]').forEach((el) => (el.onclick = () => {
@@ -371,6 +410,8 @@ async function openCardSheet(card, { listId, note = '', logId = null, fromSearch
         sheetRoot.querySelector('.sheet-panel').scrollTop = 0;
       }));
     };
+    document.getElementById('prints').onclick = () => showPrints(null);
+    if (options && options.length > 1) showPrints(options);
   }
   draw();
 }
@@ -681,7 +722,7 @@ async function renderSearch(params = new URLSearchParams()) {
     <div class="pad">
       <header class="page-head"><h1>${fixing ? 'Fix a card' : 'Search'}</h1></header>
       ${fixing ? `<p class="note">Replacing <strong>${esc(fixing.name)}</strong> (${esc(fixing.set)} #${esc(fixing.collectorNumber)}). Search for the right card.</p>` : ''}
-      <input id="q" type="search" placeholder="Card name" autocomplete="off" autocapitalize="words" enterkeyhint="search">
+      <input id="q" type="search" placeholder="Card name" autocomplete="off" autocorrect="off" spellcheck="false" autocapitalize="off" enterkeyhint="search">
       <ul id="suggest" class="suggest"></ul>
     </div>`;
   const q = document.getElementById('q');
@@ -696,9 +737,16 @@ async function renderSearch(params = new URLSearchParams()) {
     }, 250);
   };
   q.onkeydown = (ev) => { if (ev.key === 'Enter' && q.value.trim()) pick(q.value.trim()); };
+  // Use exactly the name typed or tapped. Only if no card has that exact name, offer the closest names to tap.
   async function pick(name) {
-    const card = await sf.cardByFuzzyName(name);
-    if (!card) { toast('No card found'); return; }
+    const card = await sf.cardByExactName(name);
+    if (!card) {
+      const names = await sf.autocomplete(name).catch(() => []);
+      if (!names.length) { toast(`No card named “${name}”`); return; }
+      list.innerHTML = `<li class="muted">No card is named exactly “${esc(name)}”. Did you mean:</li>` + names.map((n) => `<li><button data-n="${esc(n)}">${esc(n)}</button></li>`).join('');
+      list.querySelectorAll('[data-n]').forEach((el) => (el.onclick = () => pick(el.dataset.n)));
+      return;
+    }
     openCardSheet(card, { note: 'Tap “Other printings” to pick the exact set.', logId, fromSearch: !!logId, fixEntryId });
   }
   q.focus();

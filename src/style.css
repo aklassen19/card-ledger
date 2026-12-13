@@ -224,3 +224,5 @@ h3.group { font-size: 0.95rem; color: var(--gold); margin-top: 1.2rem; }
 .pill b { font-weight: 700; }
 @keyframes pop { from { transform: scale(0.9); opacity: 0.4; } }
 .pill.same { background: var(--panel-2); color: var(--muted); }
+.pill.guess { background: var(--gold); color: #1d1606; border: 0; font: inherit; }
+.print.on { border-color: var(--accent); }

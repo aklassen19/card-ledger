@@ -48,6 +48,8 @@ export function cardBySetNumber(set, number) {
   return setNumberCache.get(key);
 }
 
+export const cardByExactName = (name) => get(`/cards/named?exact=${encodeURIComponent(name)}`, { allow404: true });
+
 export const cardByFuzzyName = (name, set) =>
   get(`/cards/named?fuzzy=${encodeURIComponent(name)}${set ? `&set=${encodeURIComponent(set.toLowerCase())}` : ''}`, { allow404: true });
 
@@ -125,10 +127,39 @@ async function closestPrinting(card, set, number) {
   return bestScore >= 2 ? best : null;
 }
 
-/** Every printing of a card, newest first. */
-export async function printings(card) {
-  const r = await get(`/cards/search?order=released&unique=prints&q=${encodeURIComponent(`oracleid:${card.oracle_id}`)}`, { allow404: true });
-  return r ? r.data : [card];
+/** Every printing of a card, newest first (remembered for the session). */
+const printingsCache = new Map();
+export function printings(card) {
+  const key = card.oracle_id || (card.card_faces && card.card_faces[0].oracle_id);
+  if (!printingsCache.has(key)) {
+    const p = get(`/cards/search?order=released&unique=prints&q=${encodeURIComponent(`oracleid:${key}`)}`, { allow404: true })
+      .then((r) => (r ? r.data : [card]));
+    printingsCache.set(key, p);
+    p.catch(() => printingsCache.delete(key));
+  }
+  return printingsCache.get(key);
+}
+
+/** The art of a card (both faces for double-faced cards), to tell which printings share the same picture. */
+export const artOf = (card) => card.illustration_id || (card.card_faces || []).map((f) => f.illustration_id).join('|');
+
+/**
+ * Of the printings that share this card's art, the one that fits a read set code and number.
+ * Returns { card, options } where options are all same-art printings and card is null if it can't tell.
+ */
+export async function pickSameArtPrinting(base, set, number) {
+  const art = artOf(base);
+  const all = await printings(base).catch(() => [base]);
+  let options = all.filter((c) => artOf(c) === art);
+  if (!options.length) options = [base];
+  if (options.length === 1) return { card: options[0], options };
+  const num = (c) => c.collector_number.replace(/^0+/, '');
+  const pick =
+    (set && number && options.find((c) => c.set.toUpperCase() === set && num(c) === number)) ||
+    (set && options.filter((c) => c.set.toUpperCase() === set).length === 1 && options.find((c) => c.set.toUpperCase() === set)) ||
+    (number && options.filter((c) => num(c) === number).length === 1 && options.find((c) => num(c) === number)) ||
+    null;
+  return { card: pick, options };
 }
 
 /** Fresh data for many cards at once (75 per request). Returns a map of id -> card. */

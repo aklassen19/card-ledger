@@ -1,3 +1,5 @@
 node_modules
 dist
 public/tesseract
+.fp-cache
+public/fp
