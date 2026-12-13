@@ -12,6 +12,18 @@
     <link rel="icon" href="icon.svg" type="image/svg+xml" />
     <link rel="manifest" href="manifest.webmanifest" />
     <title>Card Ledger</title>
+    <script>
+      // If the app's style or script file fails to load (a stale cached page after an update), reload once
+      // from the network so the phone picks up the current version.
+      window.addEventListener('error', function (e) {
+        var t = e.target;
+        if (!t || (t.tagName !== 'LINK' && t.tagName !== 'SCRIPT')) return;
+        if (sessionStorage.getItem('reloadedForAssets')) return;
+        sessionStorage.setItem('reloadedForAssets', '1');
+        location.replace(location.pathname + '?v=' + Date.now() + location.hash);
+      }, true);
+      window.addEventListener('load', function () { setTimeout(function () { sessionStorage.removeItem('reloadedForAssets'); }, 5000); });
+    </script>
   </head>
   <body>
     <main id="view"></main>
