@@ -43,8 +43,12 @@ async function cardImageFingerprint(buf) {
 // ---------- 1. the list of unique artworks ----------
 const bulk = await fetchRetry('https://api.scryfall.com/bulk-data');
 const entry = bulk.data.find((b) => b.type === 'unique_artwork');
-console.log(`Downloading ${entry.type} (${Math.round(entry.size / 1e6)} MB, updated ${entry.updated_at})`);
-const cards = await fetchRetry(entry.download_uri);
+// The download address has been called download_uri; look for any field holding it, to cope with renames.
+const downloadKey = Object.keys(entry).find((k) => /download/i.test(k) && typeof entry[k] === 'string' && entry[k].startsWith('http'));
+console.log(`Bulk entry fields: ${Object.keys(entry).join(', ')}`);
+if (!downloadKey) throw new Error('No download address in the bulk-data entry');
+console.log(`Downloading ${entry.type} from ${entry[downloadKey]} (updated ${entry.updated_at})`);
+const cards = await fetchRetry(entry[downloadKey]);
 
 const faces = [];
 for (const c of cards) {
