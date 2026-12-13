@@ -310,12 +310,12 @@ async function renderScan() {
       void flash.offsetWidth;
       flash.classList.add('go');
       if (found.options) {
-        status.innerHTML = `<button class="pill guess"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set.toUpperCase())}? Set guessed. Tap to pick yours</button>`;
+        status.innerHTML = `<button class="pill guess">${summary.imageSmall ? `<img src="${esc(summary.imageSmall)}" alt="">` : ''}<b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set.toUpperCase())}? Set guessed. Tap to pick yours</button>`;
         const card = found.card;
         const options = found.options;
         status.querySelector('button').onclick = () => openCardSheet(card, { fixEntryId: entry.id, options, note: `This art was printed ${options.length} times. Tap yours.` });
       } else {
-        status.innerHTML = `<span class="pill"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
+        status.innerHTML = `<span class="pill">${summary.imageSmall ? `<img src="${esc(summary.imageSmall)}" alt="">` : ''}<b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
       }
       status.classList.add('added');
       showRecent(entry, finish);

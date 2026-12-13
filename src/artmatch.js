@@ -19,9 +19,10 @@ export function loadArtDb() {
 }
 
 // How close a match must be, and how far ahead of the next different card, to be trusted.
-// Tuned from the weekly self-check; the scan log records distances so these can be adjusted.
-const MAX_DISTANCE = 34;
-const MIN_LEAD = 5;
+// From the first self-check (50,539 artworks, camera-like copies): right matches had a median distance of 28,
+// wrong ones 49. The scan log records distances so these can be adjusted with real phone scans.
+const MAX_DISTANCE = 44;
+const MIN_LEAD = 4;
 
 /**
  * Match the card at `rect` in the camera picture. Returns { confident, candidates: [{ name, set, number, distance }] }

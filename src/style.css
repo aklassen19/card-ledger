@@ -226,3 +226,4 @@ h3.group { font-size: 0.95rem; color: var(--gold); margin-top: 1.2rem; }
 .pill.same { background: var(--panel-2); color: var(--muted); }
 .pill.guess { background: var(--gold); color: #1d1606; border: 0; font: inherit; }
 .print.on { border-color: var(--accent); }
+.pill img { height: 2.4em; border-radius: 3px; vertical-align: middle; margin: -0.4rem 0.5rem -0.4rem -0.4rem; }
