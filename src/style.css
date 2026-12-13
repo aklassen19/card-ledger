@@ -213,3 +213,14 @@ h3.group { font-size: 0.95rem; color: var(--gold); margin-top: 1.2rem; }
 .scanlog .export-all { margin-top: 0.6rem; }
 .switch { display: flex; align-items: center; gap: 0.5rem; }
 .switch input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }
+
+/* Auto mode result pill */
+.status.added { background: transparent; padding: 0; }
+.pill {
+  display: inline-block; max-width: 100%; background: var(--accent); color: var(--accent-text);
+  border-radius: 999px; padding: 0.55rem 1rem; font-size: 0.95rem; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4);
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; animation: pop 0.25s ease-out;
+}
+.pill b { font-weight: 700; }
+@keyframes pop { from { transform: scale(0.9); opacity: 0.4; } }
+.pill.same { background: var(--panel-2); color: var(--muted); }

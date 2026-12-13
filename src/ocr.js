@@ -33,10 +33,10 @@ function read(canvas, psm = PSM.SINGLE_BLOCK) {
   return job;
 }
 
-/** Read a region; if the result looks poor, try again with light and dark swapped (for light text on dark frames). */
+/** Read a region. Only if nothing usable comes back, try once more with light and dark swapped. */
 async function readBest(canvas, psm) {
   const first = await read(canvas, psm);
-  if (first.confidence >= 70 && /[A-Za-z0-9]{3}/.test(first.text)) return first.text;
+  if (/[A-Za-z0-9]{3}/.test(first.text)) return first.text;
   const second = await read(invert(canvas), psm);
   return second.confidence > first.confidence ? second.text : first.text;
 }
@@ -61,7 +61,7 @@ function invert(src) {
 
 // Where things sit on a card, as fractions of its width and height, with slack so the aim needn't be exact.
 const NAME_BOX = { x: 0.03, y: 0.01, w: 0.76, h: 0.13 };
-const BOTTOM_BOX = { x: 0.0, y: 0.875, w: 0.56, h: 0.125 };
+const BOTTOM_BOX = { x: -0.015, y: 0.86, w: 0.6, h: 0.15 };
 
 /** Map the on-screen guide frame to pixels in the camera picture (the video fills its box, cropped). */
 export function guideInVideo(video, guide) {
@@ -126,12 +126,115 @@ function cleanUp(ctx, w, h) {
   ctx.putImageData(img, 0, 0);
 }
 
-/** Crop the title bar and the bottom-left small print out of the current camera picture. */
+/** The part of the camera picture that is visible on screen, in camera pixels. */
+export function visibleInVideo(video) {
+  const vb = video.getBoundingClientRect();
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.max(vb.width / vw, vb.height / vh);
+  const w = vb.width / scale;
+  const h = vb.height / scale;
+  return { x: (vw - w) / 2, y: (vh - h) / 2, w, h };
+}
+
+const CARD_RATIO = 88 / 63;
+
+/**
+ * Find a card's outline in part of a picture, so the card doesn't have to be lined up with the frame.
+ * Looks for four strong straight edges that form a card-shaped rectangle. Returns it in source pixels, or null.
+ */
+export function findCardRect(source, area) {
+  const S = 200; // work on a small copy: fast, and smooths away fine detail
+  const k = S / Math.max(area.w, area.h);
+  const W = Math.max(20, Math.round(area.w * k));
+  const H = Math.max(20, Math.round(area.h * k));
+  const c = findCardRect.canvas || (findCardRect.canvas = document.createElement('canvas'));
+  c.width = W;
+  c.height = H;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(source, area.x, area.y, area.w, area.h, 0, 0, W, H);
+  const d = ctx.getImageData(0, 0, W, H).data;
+  const g = new Float32Array(W * H);
+  for (let i = 0, j = 0; j < g.length; i += 4, j++) g[j] = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
+  // Edge strength across columns (gx) and across rows (gy).
+  const gx = new Float32Array(W * H);
+  const gy = new Float32Array(W * H);
+  for (let y = 1; y < H - 1; y++) {
+    for (let x = 1; x < W - 1; x++) {
+      const i = y * W + x;
+      gx[i] = Math.abs(g[i + 1] - g[i - 1]);
+      gy[i] = Math.abs(g[i + W] - g[i - W]);
+    }
+  }
+  const colProfile = new Float32Array(W);
+  const rowProfile = new Float32Array(H);
+  for (let y = 1; y < H - 1; y++) for (let x = 1; x < W - 1; x++) { colProfile[x] += gx[y * W + x]; rowProfile[y] += gy[y * W + x]; }
+  const cols = peaks(colProfile, 10);
+  const rows = peaks(rowProfile, 10);
+  // Average edge strength along one side (a little slack either side of the line, for slight tilt).
+  const vSide = (x, y0, y1) => {
+    let s = 0;
+    for (let y = y0; y <= y1; y++) {
+      const i = y * W + x;
+      s += Math.max(gx[i], x > 1 ? gx[i - 1] : 0, x < W - 2 ? gx[i + 1] : 0);
+    }
+    return s / (y1 - y0 + 1);
+  };
+  const hSide = (y, x0, x1) => {
+    let s = 0;
+    for (let x = x0; x <= x1; x++) {
+      const i = y * W + x;
+      s += Math.max(gy[i], y > 1 ? gy[i - W] : 0, y < H - 2 ? gy[i + W] : 0);
+    }
+    return s / (x1 - x0 + 1);
+  };
+  const found = [];
+  for (const l of cols) for (const r of cols) {
+    const w = r - l;
+    if (w < W * 0.3) continue;
+    for (const t of rows) for (const b of rows) {
+      const h = b - t;
+      if (h < H * 0.3 || Math.abs(h / w - CARD_RATIO) > 0.07 * CARD_RATIO) continue;
+      // Check the middle 80% of each side, so rounded corners don't count against it.
+      const my = Math.round(h * 0.1);
+      const mx = Math.round(w * 0.1);
+      const score = Math.min(vSide(l, t + my, b - my), vSide(r, t + my, b - my), hSide(t, l + mx, r - mx), hSide(b, l + mx, r - mx));
+      if (score > 14) found.push({ l, r, t, b, score, area: w * h }); // weaker than 14 isn't a clear edge
+    }
+  }
+  if (!found.length) return null;
+  // The card's own frame also makes a rectangle inside the card. Of the clear rectangles, take the outermost.
+  const top = Math.max(...found.map((f) => f.score));
+  const best = found.filter((f) => f.score >= top * 0.5).sort((a, b) => b.area - a.area)[0];
+  return { x: area.x + best.l / k, y: area.y + best.t / k, w: (best.r - best.l) / k, h: (best.b - best.t) / k };
+}
+
+/** Positions of the strongest local peaks in a profile. */
+function peaks(profile, n) {
+  const out = [];
+  for (let i = 2; i < profile.length - 2; i++) {
+    const v = profile[i];
+    if (v >= profile[i - 1] && v >= profile[i + 1] && v >= profile[i - 2] && v >= profile[i + 2]) out.push(i);
+  }
+  return out.sort((a, b) => profile[b] - profile[a]).slice(0, n);
+}
+
+/**
+ * Crop the title bar and the bottom-left small print out of the current camera picture.
+ * Uses the card's own outline when it can find one, otherwise the on-screen frame.
+ */
 export function captureRegions(video, guide) {
-  const card = guideInVideo(video, guide);
+  const found = findCardRect(video, visibleInVideo(video));
+  const card = found || guideInVideo(video, guide);
+  return { located: found ? 'edges' : 'frame', ...regionsFromRect(video, card) };
+}
+
+/** The title bar and small-print crops for a card at a known place in the picture. */
+export function regionsFromRect(source, card) {
   return {
-    name: cropFrom(video, card, NAME_BOX, 140),
-    bottom: cropFrom(video, card, BOTTOM_BOX, 170),
+    card,
+    name: cropFrom(source, card, NAME_BOX, 140),
+    bottom: cropFrom(source, card, BOTTOM_BOX, 170),
   };
 }
 
