@@ -46,6 +46,30 @@ export async function autocomplete(q) {
   return r.data || [];
 }
 
+/** Among a card's printings, the one that best fits a partly read set code and collector number, or null. */
+async function closestPrinting(card, set, number) {
+  const all = await printings(card);
+  const score = (c) => {
+    let sc = 0;
+    if (number && c.collector_number.replace(/^0+/, '') === number) sc += 2;
+    if (set) {
+      const a = set.toUpperCase();
+      const b = c.set.toUpperCase();
+      const same = [...a].filter((ch, i) => b[i] === ch).length;
+      if (a === b) sc += 3;
+      else if (a.length === b.length && same >= a.length - 1) sc += 1.5; // one character misread
+    }
+    return sc;
+  };
+  let best = null;
+  let bestScore = 0;
+  for (const c of all) {
+    const sc = score(c);
+    if (sc > bestScore) { best = c; bestScore = sc; }
+  }
+  return bestScore >= 2 ? best : null;
+}
+
 /** Every printing of a card, newest first. */
 export async function printings(card) {
   const r = await get(`/cards/search?order=released&unique=prints&q=${encodeURIComponent(`oracleid:${card.oracle_id}`)}`, { allow404: true });
@@ -78,7 +102,15 @@ export async function identify({ name, set, number }) {
     let card = set ? await cardByFuzzyName(name, set) : null;
     if (card) return { card, confidence: 'exact' };
     card = await cardByFuzzyName(name);
-    if (card && nameSimilarity(name, card.name) >= 0.7) return { card, confidence: 'name' };
+    if (card && nameSimilarity(name, card.name) >= 0.7) {
+      // The name is right but the set code didn't read cleanly. Use whatever we did read (number, set code)
+      // to pick the right printing instead of Scryfall's default one.
+      if (set || number) {
+        const better = await closestPrinting(card, set, number).catch(() => null);
+        if (better) return { card: better, confidence: 'exact' };
+      }
+      return { card, confidence: 'name' };
+    }
   }
   return null;
 }

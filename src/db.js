@@ -2,6 +2,7 @@
 // Two tables:
 //   "lists"   - places a card can be: the Binder (kind 'binder'), each deck (kind 'deck') and Trade / Sell (kind 'trade').
 //   "entries" - one row per printing and finish in a place, with a quantity. Every entry is a card you own.
+//   "scans"   - the scan log: what each scan read, what it matched, and any fix made afterwards (newest 500 kept).
 
 const DB_NAME = 'card-ledger';
 let dbPromise;
@@ -9,12 +10,15 @@ let dbPromise;
 function open() {
   if (!dbPromise) {
     dbPromise = new Promise((resolve, reject) => {
-      const req = indexedDB.open(DB_NAME, 1);
-      req.onupgradeneeded = () => {
+      const req = indexedDB.open(DB_NAME, 2);
+      req.onupgradeneeded = (ev) => {
         const db = req.result;
-        db.createObjectStore('lists', { keyPath: 'id', autoIncrement: true });
-        const entries = db.createObjectStore('entries', { keyPath: 'id', autoIncrement: true });
-        entries.createIndex('listId', 'listId');
+        if (ev.oldVersion < 1) {
+          db.createObjectStore('lists', { keyPath: 'id', autoIncrement: true });
+          const entries = db.createObjectStore('entries', { keyPath: 'id', autoIncrement: true });
+          entries.createIndex('listId', 'listId');
+        }
+        if (ev.oldVersion < 2) db.createObjectStore('scans', { keyPath: 'id', autoIncrement: true });
       };
       req.onsuccess = () => resolve(req.result);
       req.onerror = () => reject(req.error);
@@ -99,6 +103,38 @@ export async function moveCopies(entryId, toListId, qty) {
   else await putEntry({ ...e, qty: e.qty - n });
   return addCard(toListId, card, e.finish, n, e.addedAt);
 }
+
+/** Swap the card on a saved entry for a different one (used by "Wrong card? Fix it"). Keeps place, quantity and history. */
+export async function replaceCard(entryId, summary) {
+  const e = await getEntry(entryId);
+  const finish = summary.finishes.includes(e.finish) ? e.finish : summary.finishes[0];
+  const next = { ...e, ...summary, finish };
+  await putEntry(next);
+  return next;
+}
+
+// ---------- scan log ----------
+const SCAN_LOG_LIMIT = 500;
+
+export async function addScan(record) {
+  const id = await tx('scans', 'readwrite', (s) => req(s.add(record)));
+  if (id % 25 === 0) {
+    // Now and then, drop the oldest scans beyond the limit.
+    const keys = await tx('scans', 'readonly', (s) => req(s.getAllKeys()));
+    const extra = keys.length - SCAN_LOG_LIMIT;
+    if (extra > 0) await tx('scans', 'readwrite', (s) => Promise.all(keys.slice(0, extra).map((k) => req(s.delete(k)))));
+  }
+  return id;
+}
+
+export async function updateScan(id, patch) {
+  const rec = await tx('scans', 'readonly', (s) => req(s.get(id)));
+  if (rec) await tx('scans', 'readwrite', (s) => req(s.put({ ...rec, ...patch })));
+}
+
+export const getScans = () => tx('scans', 'readonly', (s) => req(s.getAll()));
+export const countScans = () => tx('scans', 'readonly', (s) => req(s.count()));
+export const clearScans = () => tx('scans', 'readwrite', (s) => req(s.clear()));
 
 /** Make sure the Binder and Trade / Sell exist; returns all places, Binder first, then decks, then Trade / Sell. */
 export async function ensureDefaults() {

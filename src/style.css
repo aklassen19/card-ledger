@@ -200,3 +200,12 @@ h3.group { font-size: 0.95rem; color: var(--gold); margin-top: 1.2rem; }
   opacity: 0; pointer-events: none; transition: 0.2s; max-width: 90vw; text-align: center;
 }
 #toast.show { opacity: 1; transform: translate(-50%, 0); }
+
+/* scan log */
+.status a { color: var(--gold); font-weight: 600; }
+.wrong { display: block; text-align: center; margin-top: 0.8rem; font-size: 0.9rem; }
+.scanlog { background: var(--panel); border-radius: 12px; padding: 0.8rem; }
+.scanlog p { margin: 0 0 0.6rem; }
+.scanlog .export-all { margin-top: 0.6rem; }
+.switch { display: flex; align-items: center; gap: 0.5rem; }
+.switch input { width: 1.2rem; height: 1.2rem; accent-color: var(--accent); }

@@ -43,6 +43,9 @@ function beep() {
   if (navigator.vibrate) navigator.vibrate(60);
 }
 
+const snapshotsOn = () => localStorage.getItem('scanSnapshots') === '1';
+const cardRef = (c) => ({ scryfallId: c.id || c.scryfallId, name: c.name, set: String(c.set).toUpperCase(), number: c.collector_number || c.collectorNumber });
+
 function currentListId() {
   return Number(localStorage.getItem('currentList')) || null;
 }
@@ -68,14 +71,15 @@ let leaveView = null;
 async function route() {
   if (leaveView) { leaveView(); leaveView = null; }
   closeSheet();
-  const hash = location.hash || '#/scan';
+  const [hash, query] = (location.hash || '#/scan').split('?');
   const [, page, id] = hash.split('/');
+  const params = new URLSearchParams(query || '');
   document.querySelectorAll('nav a').forEach((a) => a.classList.toggle('active', a.dataset.tab === (page === 'list' || page === 'entry' ? 'lists' : page)));
   try {
     if (page === 'lists') await renderLists();
     else if (page === 'list') await renderList(Number(id));
     else if (page === 'entry') await renderEntry(Number(id));
-    else if (page === 'search') await renderSearch();
+    else if (page === 'search') await renderSearch(params);
     else await renderScan();
   } catch (err) {
     console.error(err);
@@ -150,21 +154,30 @@ async function renderScan() {
     busy = true;
     scanBtn.disabled = true;
     status.textContent = 'Reading card…';
+    const t0 = performance.now();
+    const log = { at: new Date().toISOString(), mode: auto ? 'auto' : 'tap', video: `${video.videoWidth}x${video.videoHeight}` };
     try {
       const crops = ocr.captureRegions(video, guide);
+      if (snapshotsOn()) log.snapshots = { name: ocr.snapshot(crops.name), bottom: ocr.snapshot(crops.bottom) };
       const nameText = await ocr.readNameLine(crops.name);
       const bottomText = await ocr.readBottomText(crops.bottom);
+      log.readMs = Math.round(performance.now() - t0);
       const name = cleanName(nameText);
       const { set, number } = parseCollectorInfo(bottomText);
+      Object.assign(log, { nameText, bottomText, parsed: { name, set, number } });
       const found = await sf.identify({ name, set, number });
+      log.totalMs = Math.round(performance.now() - t0);
+      log.match = found ? { ...cardRef(found.card), how: found.confidence === 'exact' ? 'set and number' : 'name only' } : null;
+      const logId = await db.addScan(log).catch(() => null);
       if (!found) {
-        status.textContent = name ? `Couldn't match “${name}”. Try again or use Search.` : 'Couldn’t read the card. Hold it flat and fill the frame.';
+        status.innerHTML = `${esc(name ? `Couldn't match “${name}”.` : 'Couldn’t read the card. Hold it flat and fill the frame.')} <a href="#/search${logId ? `?log=${logId}` : ''}">Search instead</a>`;
         return null;
       }
       status.textContent = `${found.card.name} · ${found.card.set.toUpperCase()} #${found.card.collector_number}`;
-      return found;
+      return { ...found, logId };
     } catch (err) {
       status.textContent = navigator.onLine ? `Problem: ${err.message}` : 'No internet connection.';
+      db.addScan({ ...log, error: String(err.message || err) }).catch(() => {});
       return null;
     } finally {
       busy = false;
@@ -174,7 +187,7 @@ async function renderScan() {
 
   scanBtn.onclick = async () => {
     const found = await scanOnce();
-    if (found && alive) openCardSheet(found.card, { listId: currentListId(), note: found.confidence === 'name' ? 'Matched by name only. Check the set below.' : '' });
+    if (found && alive) openCardSheet(found.card, { listId: currentListId(), logId: found.logId, note: found.confidence === 'name' ? 'Matched by name only. Check the set below.' : '' });
   };
 
   // Auto mode: wait for a new card to be set down and held still, read it, add it, beep, repeat.
@@ -215,6 +228,7 @@ async function renderScan() {
       const summary = sf.summarize(found.card);
       const finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
       const entry = await db.addCard(currentListId(), summary, finish, 1);
+      if (found.logId) { entry.scanLogId = found.logId; await db.putEntry(entry); db.updateScan(found.logId, { added: true }); }
       beep();
       flash.classList.remove('go');
       void flash.offsetWidth;
@@ -231,7 +245,10 @@ function closeSheet() {
   sheetRoot.classList.remove('open');
 }
 
-async function openCardSheet(card, { listId, note = '' } = {}) {
+// logId: the scan that found this card (to note whether it was right). fromSearch: the scan failed and the user searched.
+// fixEntryId: the user is replacing a wrongly scanned saved card.
+async function openCardSheet(card, { listId, note = '', logId = null, fromSearch = false, fixEntryId = null } = {}) {
+  const originalId = card.id;
   let summary = sf.summarize(card);
   let finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
   let qty = 1;
@@ -257,17 +274,36 @@ async function openCardSheet(card, { listId, note = '' } = {}) {
           <div class="seg">${summary.finishes.map((f) => `<button data-finish="${f}" class="${f === finish ? 'on' : ''}">${FINISH_LABEL[f] || f}</button>`).join('')}</div>
           <div class="qty"><button data-q="-1">−</button><span>${qty}</span><button data-q="1">+</button></div>
         </div>
+        ${fixEntryId ? `<button class="btn primary big wide" id="fixBtn">Replace with this card</button>` : `
         <label class="list-pick">Add to <select id="sheetList">${lists.html}</select></label>
         <button class="btn primary big wide" id="addBtn">Add · ${money(sf.priceUsd(summary.prices, finish))} each</button>
+        ${logId && !fromSearch ? `<a class="wrong" href="#/search?log=${logId}">Wrong card? Search for the right one</a>` : ''}`}
         <div id="printGrid"></div>
       </div>`;
     sheetRoot.querySelectorAll('[data-close]').forEach((el) => (el.onclick = closeSheet));
     sheetRoot.querySelectorAll('[data-finish]').forEach((el) => (el.onclick = () => { finish = el.dataset.finish; draw(); }));
     sheetRoot.querySelectorAll('[data-q]').forEach((el) => (el.onclick = () => { qty = Math.max(1, qty + Number(el.dataset.q)); draw(); }));
-    document.getElementById('addBtn').onclick = async () => {
+    const fixBtn = document.getElementById('fixBtn');
+    if (fixBtn) fixBtn.onclick = async () => {
+      const before = await db.getEntry(fixEntryId);
+      const after = await db.replaceCard(fixEntryId, summary);
+      if (before.scanLogId) db.updateScan(before.scanLogId, { correction: { ...cardRef(summary), via: 'fixed saved card' } });
+      closeSheet();
+      toast(`Fixed: now ${after.name}`);
+      location.hash = `#/entry/${fixEntryId}`;
+    };
+    const addBtn = document.getElementById('addBtn');
+    if (addBtn) addBtn.onclick = async () => {
       const id = Number(document.getElementById('sheetList').value);
       setCurrentList(id);
-      await db.addCard(id, summary, finish, qty);
+      const entry = await db.addCard(id, summary, finish, qty);
+      if (logId) {
+        entry.scanLogId = logId;
+        await db.putEntry(entry);
+        if (fromSearch) db.updateScan(logId, { added: true, correction: { ...cardRef(summary), via: 'search' } });
+        else if (summary.scryfallId !== originalId) db.updateScan(logId, { added: true, correction: { ...cardRef(summary), via: 'other printing' } });
+        else db.updateScan(logId, { added: true });
+      }
       closeSheet();
       toast(`Added ${qty} × ${summary.name}`);
     };
@@ -333,8 +369,34 @@ async function renderLists() {
         <button class="btn ghost" id="allCsv">CSV</button>
         <button class="btn ghost" id="allXlsx">Excel</button>
       </div>
+      <header class="page-head sub"><h2>Scan log</h2></header>
+      <div class="scanlog">
+        <p class="muted">${await db.countScans()} scans saved on this phone (newest 500 kept). Export it to send for improving the scanner.</p>
+        <label class="switch"><input type="checkbox" id="snaps" ${snapshotsOn() ? 'checked' : ''}> Save snapshots of what the camera read</label>
+        <div class="export-all">
+          <button class="btn ghost" id="logExport">Export scan log</button>
+          <button class="btn ghost" id="logClear">Clear</button>
+        </div>
+      </div>
       <p class="muted small-print">Card data and prices from <a href="https://scryfall.com" target="_blank" rel="noopener">Scryfall</a>, updated daily; prices are estimates. Your collection is stored on this phone, so export now and then as a backup.</p>
     </div>`;
+  document.getElementById('snaps').onchange = (ev) => localStorage.setItem('scanSnapshots', ev.target.checked ? '1' : '0');
+  document.getElementById('logExport').onclick = async () => {
+    const scans = await db.getScans();
+    const summary = {
+      exportedAt: new Date().toISOString(),
+      app: 'Card Ledger',
+      userAgent: navigator.userAgent,
+      scans: scans.length,
+      matched: scans.filter((s) => s.match).length,
+      corrected: scans.filter((s) => s.correction).length,
+    };
+    const blob = new Blob([JSON.stringify({ summary, scans }, null, 1)], { type: 'application/json' });
+    deliver(blob, `card-ledger-scan-log-${today()}.json`);
+  };
+  document.getElementById('logClear').onclick = async () => {
+    if (confirm('Clear the scan log? Your cards are not affected.')) { await db.clearScans(); route(); }
+  };
   document.getElementById('newDeck').onclick = async () => {
     const name = prompt('Name for the new deck');
     if (name && name.trim()) {
@@ -503,6 +565,7 @@ async function renderEntry(id) {
           <a class="btn ghost" href="${esc(e.scryfallUri)}" target="_blank" rel="noopener">View on Scryfall</a>
           ${e.tcgplayerUri ? `<a class="btn ghost" href="${esc(e.tcgplayerUri)}" target="_blank" rel="noopener">Buy on TCGplayer</a>` : ''}
         </div>
+        <a class="btn ghost wide" href="#/search?fix=${e.id}">Wrong card? Fix it</a>
         <button class="btn danger wide" id="remove">Remove from list</button>
       </div>
     </div>`;
@@ -565,10 +628,14 @@ function openMoveSheet(e, places, toId) {
 }
 
 // ---------- search by name ----------
-async function renderSearch() {
+async function renderSearch(params = new URLSearchParams()) {
+  const fixEntryId = Number(params.get('fix')) || null;
+  const logId = Number(params.get('log')) || null;
+  const fixing = fixEntryId ? await db.getEntry(fixEntryId) : null;
   view.innerHTML = `
     <div class="pad">
-      <header class="page-head"><h1>Search</h1></header>
+      <header class="page-head"><h1>${fixing ? 'Fix a card' : 'Search'}</h1></header>
+      ${fixing ? `<p class="note">Replacing <strong>${esc(fixing.name)}</strong> (${esc(fixing.set)} #${esc(fixing.collectorNumber)}). Search for the right card.</p>` : ''}
       <input id="q" type="search" placeholder="Card name" autocomplete="off" autocapitalize="words" enterkeyhint="search">
       <ul id="suggest" class="suggest"></ul>
     </div>`;
@@ -587,7 +654,7 @@ async function renderSearch() {
   async function pick(name) {
     const card = await sf.cardByFuzzyName(name);
     if (!card) { toast('No card found'); return; }
-    openCardSheet(card, { note: 'Tap “Other printings” to pick the exact set.' });
+    openCardSheet(card, { note: 'Tap “Other printings” to pick the exact set.', logId, fromSearch: !!logId, fixEntryId });
   }
   q.focus();
 }

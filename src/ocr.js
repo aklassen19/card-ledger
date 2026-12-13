@@ -135,6 +135,16 @@ export function captureRegions(video, guide) {
   };
 }
 
+/** A small JPEG copy of a crop, for the scan log's optional snapshots. */
+export function snapshot(canvas, maxWidth = 480) {
+  const scale = Math.min(1, maxWidth / canvas.width);
+  const c = document.createElement('canvas');
+  c.width = Math.round(canvas.width * scale);
+  c.height = Math.round(canvas.height * scale);
+  c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+  return c.toDataURL('image/jpeg', 0.7);
+}
+
 /** A tiny grey thumbnail of the card area, used to notice when a new card has been put down. */
 export function signature(video, guide) {
   const card = guideInVideo(video, guide);
