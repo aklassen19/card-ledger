@@ -22,10 +22,10 @@ export function warmUp() {
 let queue = Promise.resolve();
 
 // One read at a time (the engine handles a single image at once).
-function read(canvas, psm = PSM.SINGLE_BLOCK) {
+function read(canvas, psm = PSM.SINGLE_BLOCK, whitelist = '') {
   const job = queue.then(async () => {
     const worker = await warmUp();
-    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+    await worker.setParameters({ tessedit_pageseg_mode: psm, tessedit_char_whitelist: whitelist, preserve_interword_spaces: '1' });
     const { data } = await worker.recognize(canvas);
     return { text: data.text || '', confidence: data.confidence || 0 };
   });
@@ -34,16 +34,50 @@ function read(canvas, psm = PSM.SINGLE_BLOCK) {
 }
 
 /** Read a region. Only if nothing usable comes back, try once more with light and dark swapped. */
-async function readBest(canvas, psm) {
-  const first = await read(canvas, psm);
+async function readBest(canvas, psm, whitelist = '') {
+  const first = await read(canvas, psm, whitelist);
   if (/[A-Za-z0-9]{3}/.test(first.text)) return first.text;
-  const second = await read(invert(canvas), psm);
+  const second = await read(invert(canvas), psm, whitelist);
   return second.confidence > first.confidence ? second.text : first.text;
 }
 
 // The title is read as one line (block mode misses short names like "Sol Ring"); the small print as a block.
 export const readNameLine = (canvas) => readBest(canvas, PSM.SINGLE_LINE);
-export const readBottomText = (canvas) => readBest(canvas, PSM.SINGLE_BLOCK);
+// The small print only ever holds capitals, digits and a few marks, so limit the reader to those.
+export const readBottomText = (canvas) => readBest(canvas, PSM.SINGLE_BLOCK, 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789/.•* ');
+
+/** How sharp a crop is (variance of the Laplacian): blurry pictures score low. */
+export function sharpness(canvas) {
+  const w = canvas.width;
+  const h = canvas.height;
+  const d = canvas.getContext('2d', { willReadFrequently: true }).getImageData(0, 0, w, h).data;
+  let sum = 0;
+  let sum2 = 0;
+  let n = 0;
+  for (let y = 1; y < h - 1; y += 2) {
+    for (let x = 1; x < w - 1; x += 2) {
+      const i = (y * w + x) * 4;
+      const v = 4 * d[i] - d[i - 4] - d[i + 4] - d[i - w * 4] - d[i + w * 4];
+      sum += v;
+      sum2 += v * v;
+      n++;
+    }
+  }
+  const mean = sum / n;
+  return sum2 / n - mean * mean;
+}
+
+/** Take a few pictures a moment apart and keep the sharpest, so a shaky hand or refocusing camera doesn't spoil the read. */
+export async function captureSharpest(video, guide, shots = 3, gapMs = 70) {
+  let best = null;
+  for (let i = 0; i < shots; i++) {
+    if (i) await new Promise((r) => setTimeout(r, gapMs));
+    const crops = captureRegions(video, guide);
+    crops.sharpness = Math.round(sharpness(crops.bottom));
+    if (!best || crops.sharpness > best.sharpness) best = crops;
+  }
+  return best;
+}
 
 function invert(src) {
   const c = document.createElement('canvas');

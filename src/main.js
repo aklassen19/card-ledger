@@ -165,6 +165,7 @@ async function renderScan() {
     return;
   }
   ocr.warmUp().catch(() => {});
+  sf.loadSetCodes().catch(() => {});
 
   async function scanOnce() {
     if (busy || !video.videoWidth) return null;
@@ -174,27 +175,34 @@ async function renderScan() {
     const t0 = performance.now();
     const log = { at: new Date().toISOString(), mode: auto ? 'auto' : 'tap', video: `${video.videoWidth}x${video.videoHeight}` };
     try {
-      // Read the small print first, and start looking that printing up while the title is being read.
+      // Read the small print first. If its set code and number find a card, that's the exact printing and the
+      // title doesn't need reading at all. Only read the title when the small print isn't enough.
       const readCrops = async (crops) => {
         const bottomText = await ocr.readBottomText(crops.bottom);
         const info = parseCollectorInfo(bottomText);
-        if (info.set && info.number) sf.cardBySetNumber(info.set, info.number).catch(() => {}); // warms the lookup
+        const readSet = info.set;
+        if (info.set) info.set = await sf.correctSetCode(info.set);
+        if (info.set && info.number) {
+          const card = await sf.cardBySetNumber(info.set, info.number).catch(() => null);
+          if (card) return { crops, bottomText, readSet, nameText: '', name: '', ...info, direct: card };
+        }
         const nameText = await ocr.readNameLine(crops.name);
-        return { crops, bottomText, nameText, name: cleanName(nameText), ...info };
+        return { crops, bottomText, readSet, nameText, name: cleanName(nameText), ...info };
       };
-      let r = await readCrops(ocr.captureRegions(video, guide));
+      let r = await readCrops(await ocr.captureSharpest(video, guide));
       // If the card outline it found gave nothing readable, try the on-screen frame instead.
-      if (!r.name && !r.set && !r.number && r.crops.located === 'edges') {
+      if (!r.direct && !r.name && !r.set && !r.number && r.crops.located === 'edges') {
         r = await readCrops({ located: 'frame', ...ocr.regionsFromRect(video, ocr.guideInVideo(video, guide)) });
       }
       const { crops, nameText, bottomText, name, set, number } = r;
       log.located = crops.located;
+      log.sharpness = crops.sharpness;
       if (snapshotsOn()) log.snapshots = { name: ocr.snapshot(crops.name), bottom: ocr.snapshot(crops.bottom) };
       log.readMs = Math.round(performance.now() - t0);
-      Object.assign(log, { nameText, bottomText, parsed: { name, set, number } });
-      const found = await sf.identify({ name, set, number });
+      Object.assign(log, { nameText, bottomText, parsed: { name, set, number, readSet: r.readSet } });
+      const found = r.direct ? { card: r.direct, confidence: 'direct' } : await sf.identify({ name, set, number });
       log.totalMs = Math.round(performance.now() - t0);
-      log.match = found ? { ...cardRef(found.card), how: { exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
+      log.match = found ? { ...cardRef(found.card), how: { direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
       if (!found) {
         if (auto) return null; // keep showing the last card added; Auto quietly tries again
@@ -701,4 +709,4 @@ if (navigator.storage && navigator.storage.persist) navigator.storage.persist().
 route();
 
 // Handy for testing in a desktop browser during development.
-if (import.meta.env.DEV) window.__debug = { ocr, cleanName, parseCollectorInfo };
+if (import.meta.env.DEV) window.__debug = { ocr, sf, cleanName, parseCollectorInfo };

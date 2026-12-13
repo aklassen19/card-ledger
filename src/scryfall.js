@@ -57,6 +57,50 @@ export async function autocomplete(q) {
   return r.data || [];
 }
 
+// ---------- real set codes, to correct misread ones ----------
+let setCodes = null;
+
+/** Scryfall's list of set codes, fetched once a week and kept on the phone. */
+export async function loadSetCodes() {
+  if (setCodes) return setCodes;
+  try {
+    const saved = JSON.parse(localStorage.getItem('setCodes') || 'null');
+    if (saved && Date.now() - saved.at < 7 * 864e5) return (setCodes = new Set(saved.codes));
+  } catch { /* fetch below */ }
+  const r = await get('/sets');
+  const codes = r.data.map((s) => s.code.toUpperCase());
+  localStorage.setItem('setCodes', JSON.stringify({ at: Date.now(), codes }));
+  return (setCodes = new Set(codes));
+}
+
+// Characters the reader tends to mix up.
+const LOOKALIKE = { 0: 'O', O: '0', 1: 'I', I: '1', 5: 'S', S: '5', 8: 'B', B: '8', 2: 'Z', Z: '2', 6: 'G', G: '6' };
+
+/**
+ * Turn a read set code into a real one: unchanged if it exists, otherwise the single real code that is one
+ * character off (preferring look-alike characters). Returns null if there's no clear answer.
+ */
+export async function correctSetCode(code) {
+  if (!code) return null;
+  const codes = await loadSetCodes().catch(() => null);
+  if (!codes) return code;
+  if (codes.has(code)) return code;
+  const near = [];
+  for (const c of codes) {
+    if (c.length !== code.length) continue;
+    let diff = 0;
+    let lookalike = true;
+    for (let i = 0; i < c.length && diff < 2; i++) {
+      if (c[i] !== code[i]) { diff++; if (LOOKALIKE[code[i]] !== c[i]) lookalike = false; }
+    }
+    if (diff === 1) near.push({ c, lookalike });
+  }
+  const alike = near.filter((n) => n.lookalike);
+  if (alike.length === 1) return alike[0].c;
+  if (near.length === 1) return near[0].c;
+  return null;
+}
+
 /** Among a card's printings, the one that best fits a partly read set code and collector number, or null. */
 async function closestPrinting(card, set, number) {
   const all = await printings(card);
