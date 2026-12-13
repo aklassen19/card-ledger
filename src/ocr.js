@@ -1,49 +1,49 @@
 // Reads text off the camera picture, on the phone, using Tesseract (no account or server needed).
 import { createWorker, PSM } from 'tesseract.js';
 
-let workerPromise;
-
 // The engine files are served by the app itself (copied into public/tesseract by scripts/copy-ocr.js).
 const base = new URL('tesseract/', document.baseURI).href;
 
-export function warmUp() {
-  if (!workerPromise) {
-    workerPromise = createWorker('eng', 1, {
+// Two readers that work at the same time: one set up for the title line, one for the small print block.
+const readers = {};
+
+function reader(kind) {
+  if (!readers[kind]) {
+    readers[kind] = createWorker('eng', 1, {
       workerPath: `${base}worker.min.js`,
       corePath: base,
       langPath: base,
       workerBlobURL: false,
+    }).then(async (w) => {
+      await w.setParameters({
+        tessedit_pageseg_mode: kind === 'name' ? PSM.SINGLE_LINE : PSM.SINGLE_BLOCK,
+        preserve_interword_spaces: '1',
+      });
+      return w;
     });
-    workerPromise.catch(() => { workerPromise = null; });
+    readers[kind].catch(() => { delete readers[kind]; });
   }
-  return workerPromise;
+  return readers[kind];
 }
 
-let queue = Promise.resolve();
+export const warmUp = () => Promise.all([reader('name'), reader('bottom')]);
 
-// One read at a time (the engine handles a single image at once).
-function read(canvas, psm = PSM.SINGLE_BLOCK) {
-  const job = queue.then(async () => {
-    const worker = await warmUp();
-    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
-    const { data } = await worker.recognize(canvas);
-    return { text: data.text || '', confidence: data.confidence || 0 };
-  });
-  queue = job.catch(() => {});
-  return job;
+async function read(kind, canvas) {
+  const { data } = await (await reader(kind)).recognize(canvas);
+  return { text: data.text || '', confidence: data.confidence || 0 };
 }
 
-/** Read a region; if the result looks poor, try again with light and dark swapped (for light text on dark frames). */
-async function readBest(canvas, psm) {
-  const first = await read(canvas, psm);
-  if (first.confidence >= 70 && /[A-Za-z0-9]{3}/.test(first.text)) return first.text;
-  const second = await read(invert(canvas), psm);
+/** Read a region. Only if nothing usable comes back, try once more with light and dark swapped. */
+async function readBest(kind, canvas) {
+  const first = await read(kind, canvas);
+  if (/[A-Za-z0-9]{3}/.test(first.text)) return first.text;
+  const second = await read(kind, invert(canvas));
   return second.confidence > first.confidence ? second.text : first.text;
 }
 
 // The title is read as one line (block mode misses short names like "Sol Ring"); the small print as a block.
-export const readNameLine = (canvas) => readBest(canvas, PSM.SINGLE_LINE);
-export const readBottomText = (canvas) => readBest(canvas, PSM.SINGLE_BLOCK);
+export const readNameLine = (canvas) => readBest('name', canvas);
+export const readBottomText = (canvas) => readBest('bottom', canvas);
 
 function invert(src) {
   const c = document.createElement('canvas');
@@ -130,8 +130,8 @@ function cleanUp(ctx, w, h) {
 export function captureRegions(video, guide) {
   const card = guideInVideo(video, guide);
   return {
-    name: cropFrom(video, card, NAME_BOX, 140),
-    bottom: cropFrom(video, card, BOTTOM_BOX, 170),
+    name: cropFrom(video, card, NAME_BOX, 110),
+    bottom: cropFrom(video, card, BOTTOM_BOX, 150),
   };
 }
 
