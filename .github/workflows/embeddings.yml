@@ -30,6 +30,15 @@ jobs:
           cache: pip
           cache-dependency-path: scripts/embeddings/requirements.txt
       - run: pip install -r scripts/embeddings/requirements.txt
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/cache/restore@v4
+        with:
+          path: .fp-cache
+          key: fp-${{ github.run_id }}
+          restore-keys: fp-
       - uses: actions/cache/restore@v4
         with:
           path: .emb-cache
@@ -46,6 +55,17 @@ jobs:
         with:
           path: .emb-cache
           key: emb-${{ github.run_id }}
+      - name: Compare with today's fingerprints on the same pictures
+        continue-on-error: true
+        run: |
+          cp -r public/emb /tmp/emb-keep
+          npm ci
+          rm -rf public/emb && cp -r /tmp/emb-keep public/emb
+          npm run fingerprints
+          node scripts/embeddings/score-fp.mjs
+          cp -r public/fp public/emb/fp
+        env:
+          FP_LIMIT: ${{ inputs.limit }}
       - name: Save results to the emb-build branch
         run: |
           cd public/emb
