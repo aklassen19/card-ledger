@@ -4,7 +4,7 @@ import * as sf from './scryfall.js';
 import * as ocr from './ocr.js';
 import { cleanName, parseCollectorInfo } from './parse.js';
 import { toCsv, toXlsxBlob, deliver } from './export.js';
-import { loadArtDb, matchArt, closestArtForName } from './artmatch.js';
+import { recognizer, matchArt, closestArtForName, artSure } from './artmatch.js';
 
 const view = document.getElementById('view');
 const sheetRoot = document.getElementById('sheet');
@@ -168,7 +168,7 @@ async function renderScan() {
   }
   ocr.warmUp().catch(() => {});
   sf.loadSetCodes().catch(() => {});
-  loadArtDb();
+  recognizer();
 
   async function scanOnce() {
     if (busy || !video.videoWidth) return null;
@@ -200,7 +200,7 @@ async function renderScan() {
       // 1. Recognize the art. The small print is then only needed to choose between printings with the same art.
       let found = null;
       const art = await matchArt(video, [shot.card, shot.located === 'edges' ? ocr.guideInVideo(video, guide) : null], { snapshot: snapshotsOn() }).catch(() => null);
-      if (art) log.art = { confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3), outline: art.outline };
+      if (art) log.art = { kind: art.kind, ms: art.ms, confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3), outline: art.outline };
       if (art && art.picture && log.snapshots) { log.snapshots.card = art.picture; log.snapshots.wide = art.wide; }
       if (art && art.confident) {
         const b = art.candidates[0];
@@ -253,7 +253,7 @@ async function renderScan() {
       // How well the scanned art agrees with the card found (closest of that card's artworks). Low = agrees.
       if (found && art) {
         const near = await closestArtForName(found.card.name, art.fp).catch(() => null);
-        if (near) found.artDistance = log.artDistance = near.distance;
+        if (near) { found.artDistance = log.artDistance = near.distance; found.artSure = artSure(near.distance, art.kind); }
       }
       log.totalMs = Math.round(performance.now() - t0);
       log.match = found ? { ...cardRef(found.card), how: { 'name+art': 'name read, then closest of its artworks', art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
@@ -319,7 +319,7 @@ async function renderScan() {
       tries = 0;
       // Add straight away only when the art clearly agrees with the card found. Otherwise read again,
       // and add only once two reads in a row agree on the card.
-      const sure = found.artDistance != null && found.artDistance <= 38;
+      const sure = !!found.artSure;
       const key = found.card.oracle_id || found.card.name;
       if (!sure && (!pending || pending !== key)) {
         pending = key;

@@ -58,9 +58,7 @@ jobs:
       - name: Compare with today's fingerprints on the same pictures
         continue-on-error: true
         run: |
-          cp -r public/emb /tmp/emb-keep
           npm ci
-          rm -rf public/emb && cp -r /tmp/emb-keep public/emb
           npm run fingerprints
           node scripts/embeddings/score-fp.mjs
           cp -r public/fp public/emb/fp
@@ -68,6 +66,7 @@ jobs:
           FP_LIMIT: ${{ inputs.limit }}
       - name: Save results to the emb-build branch
         run: |
+          cp -r emb-test public/emb/test
           cd public/emb
           git init -q -b emb-build
           git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com add -A

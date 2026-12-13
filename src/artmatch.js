@@ -1,6 +1,7 @@
 // Recognize a card by its art: compare the camera picture's fingerprint with the list built weekly from
 // Scryfall's images (public/fp, made by scripts/build-fingerprints.mjs).
 import { fingerprint, nearest, distance, REF_W, REF_H, FP_BYTES } from './fingerprint.js';
+import { loadAi, embed, nearestAi, closestAiForName } from './embed.js';
 
 let dbPromise = null;
 
@@ -28,7 +29,53 @@ const MIN_LEAD = 4;
  * Match the card at `rect` in the camera picture. Returns { confident, candidates: [{ name, set, number, distance }] }
  * or null when there's no fingerprint list.
  */
+// The AI recognizer's limits, on its own scale: distance = (1 − similarity) × 100.
+// Set from the self-check and AJ's scan logs; the log records distances so they can be adjusted.
+const AI_MAX_DISTANCE = 30;
+const AI_MIN_LEAD = 3;
+const AI_SURE = 25;
+const FP_SURE = 38;
+
+/** Whether an art distance is close enough for Auto mode to add the card straight away. */
+export const artSure = (distance, kind) => distance != null && distance <= (kind === 'ai' ? AI_SURE : FP_SURE);
+
+/** Which recognizer is in use: 'ai' if the model loaded, else 'fingerprint' (or null if neither). */
+export async function recognizer() {
+  if (await loadAi()) return 'ai';
+  return (await loadArtDb()) ? 'fingerprint' : null;
+}
+
+async function matchAi(ai, video, rects) {
+  let top = null;
+  let e = null;
+  let used = null;
+  for (const r of [].concat(rects).filter(Boolean)) {
+    const v = await embed(ai, video, r);
+    const near = nearestAi(ai, v, 8);
+    if (!top || near[0].distance < top[0].distance) { top = near; e = v; used = { ...r, s: 1 }; }
+  }
+  const candidates = top.map((t) => {
+    const [name, set, number] = ai.cards[t.index];
+    return { name, set, number, distance: Math.round(t.distance * 10) / 10 };
+  });
+  const best = candidates[0];
+  const rival = candidates.find((x) => x.name !== best.name);
+  const lead = rival ? rival.distance - best.distance : 99;
+  return { kind: 'ai', confident: best.distance <= AI_MAX_DISTANCE && lead >= AI_MIN_LEAD, lead, candidates, fp: { ai: e }, used, tries: [used] };
+}
+
 export async function matchArt(video, rects, { snapshot = false } = {}) {
+  const ai = await loadAi();
+  if (ai) {
+    const t0 = performance.now();
+    const r = await matchAi(ai, video, rects);
+    r.ms = Math.round(performance.now() - t0);
+    if (snapshot) Object.assign(r, snapshots(video, r.used));
+    r.outline = { scale: 1 };
+    delete r.used;
+    delete r.tries;
+    return r;
+  }
   const db = await loadArtDb();
   if (!db) return null;
   const c = matchArt.canvas || (matchArt.canvas = document.createElement('canvas'));
@@ -62,23 +109,27 @@ export async function matchArt(video, rects, { snapshot = false } = {}) {
   const best = candidates[0];
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
-  let picture = null;
-  let wide = null;
-  if (snapshot) {
-    ctx.drawImage(video, used.x, used.y, used.w, used.h, 0, 0, REF_W, REF_H);
-    picture = c.toDataURL('image/jpeg', 0.75);
-    // A larger, slightly wider copy too, so future recognizers can be tested on real scans.
-    const w = used.w * 1.2;
-    const h = used.h * 1.2;
-    const big = document.createElement('canvas');
-    big.width = 344;
-    big.height = 480;
-    const bctx = big.getContext('2d');
-    bctx.imageSmoothingQuality = 'high';
-    bctx.drawImage(video, used.x - (w - used.w) / 2, used.y - (h - used.h) / 2, w, h, 0, 0, big.width, big.height);
-    wide = big.toDataURL('image/jpeg', 0.8);
-  }
-  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp, picture, wide, outline: { index: tries.indexOf(used), scale: used.s } };
+  const snaps = snapshot ? snapshots(video, used) : {};
+  return { kind: 'fingerprint', confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp, ...snaps, outline: { index: tries.indexOf(used), scale: used.s } };
+}
+
+/** Copies of the matched card for the scan log: the card itself, and a larger, slightly wider one for testing. */
+function snapshots(video, used) {
+  const c = document.createElement('canvas');
+  c.width = REF_W;
+  c.height = REF_H;
+  const ctx = c.getContext('2d');
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(video, used.x, used.y, used.w, used.h, 0, 0, REF_W, REF_H);
+  const w = used.w * 1.2;
+  const h = used.h * 1.2;
+  const big = document.createElement('canvas');
+  big.width = 344;
+  big.height = 480;
+  const bctx = big.getContext('2d');
+  bctx.imageSmoothingQuality = 'high';
+  bctx.drawImage(video, used.x - (w - used.w) / 2, used.y - (h - used.h) / 2, w, h, 0, 0, big.width, big.height);
+  return { picture: c.toDataURL('image/jpeg', 0.75), wide: big.toDataURL('image/jpeg', 0.8) };
 }
 
 /**
@@ -86,6 +137,10 @@ export async function matchArt(video, rects, { snapshot = false } = {}) {
  * Cards often have many different artworks; this picks the one that looks like the scanned card.
  */
 export async function closestArtForName(name, fp) {
+  if (fp && fp.ai) {
+    const ai = await loadAi();
+    return ai ? closestAiForName(ai, name, fp.ai) : null;
+  }
   const db = await loadArtDb();
   if (!db || !fp) return null;
   if (!db.byName) {

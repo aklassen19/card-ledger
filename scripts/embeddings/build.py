@@ -8,7 +8,7 @@ Builds the AI art recognizer's files (experimental; runs on GitHub, see .github/
    and gets the final numbers directly.
 4. Writes public/emb/: model.onnx, emb.bin (int8, one row per artwork), cards.json, meta.json.
 5. Self-check: makes camera-like copies (tilt, off outline, blur, light, colour cast, glare, JPEG) of a sample
-   and reports how often the right artwork comes first / in the top 5. Saves those copies in public/emb/test/
+   and reports how often the right artwork comes first / in the top 5. Saves those copies in emb-test/
    so other recognizers can be scored on exactly the same pictures.
 
 The picture recipe must match src/embed.js in the app: card scaled to 146x204, art box cropped, resized to
@@ -27,6 +27,7 @@ MODEL = os.environ.get('EMB_MODEL', 'mobilenetv3_large_100.ra_in1k')
 DIMS = int(os.environ.get('EMB_DIMS', '256'))
 LIMIT = int(os.environ.get('EMB_LIMIT') or 0) or None
 OUT = 'public/emb'
+TEST = 'emb-test'  # not published with the app
 IMG_CACHE = '.emb-cache/img'
 FEAT_CACHE = f".emb-cache/feat-{MODEL.replace('/', '_')}.npz"
 UA = {'User-Agent': 'CardLedger/1.0 (personal card collection app)', 'Accept': '*/*'}
@@ -169,7 +170,7 @@ emb = (feats - mean) @ proj
 emb /= np.linalg.norm(emb, axis=1, keepdims=True)
 q = np.clip(np.round(emb * 127), -127, 127).astype(np.int8)
 
-os.makedirs(f'{OUT}/test', exist_ok=True)
+os.makedirs(TEST, exist_ok=True)
 model = Wrapped(net, torch.from_numpy(mean).view(1, -1), torch.from_numpy(proj)).eval()
 torch.onnx.export(model, torch.zeros(1, 3, IN_H, IN_W), f'{OUT}/model.onnx', input_names=['image'], output_names=['embedding'],
                   opset_version=17, dynamo=False, dynamic_axes={'image': {0: 'n'}, 'embedding': {0: 'n'}})
@@ -227,10 +228,10 @@ truth = []
 xs = []
 for n, i in enumerate(sample):
     cc = camera_copy(load_card(faces[i]))
-    cc.save(f'{OUT}/test/{n:03d}.jpg', quality=92)
+    cc.save(f'{TEST}/{n:03d}.jpg', quality=92)
     truth.append({'file': f'{n:03d}.jpg', 'index': i, 'name': faces[i][0], 'set': faces[i][1], 'number': faces[i][2]})
     xs.append(art_input(cc))
-json.dump(truth, open(f'{OUT}/test/truth.json', 'w'))
+json.dump(truth, open(f'{TEST}/truth.json', 'w'))
 
 
 def score(qe, label):
