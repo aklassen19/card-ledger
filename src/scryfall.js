@@ -135,7 +135,7 @@ export function printings(card) {
   const key = card.oracle_id || (card.card_faces && card.card_faces[0].oracle_id);
   if (!printingsCache.has(key)) {
     const p = get(`/cards/search?order=released&unique=prints&q=${encodeURIComponent(`oracleid:${key}`)}`, { allow404: true })
-      .then((r) => (r ? r.data : [card]));
+      .then((r) => (r && Array.isArray(r.data) ? r.data : [card]));
     printingsCache.set(key, p);
     p.catch(() => printingsCache.delete(key));
   }
@@ -161,7 +161,16 @@ export async function pickSameArtPrinting(base, set, number) {
     (set && options.filter((c) => c.set.toUpperCase() === set).length === 1 && options.find((c) => c.set.toUpperCase() === set)) ||
     (number && options.filter((c) => num(c) === number).length === 1 && options.find((c) => num(c) === number)) ||
     null;
-  return { card: pick, options };
+  return { card: pick, options: rankForGuess(options) };
+}
+
+// When the printing can't be told apart, guess the one most people own: a regular release, not a promo,
+// collector's edition or reprint box, and among those the cheapest (the most copies exist). Best guess first.
+const SPECIAL_SETS = new Set(['30A', 'PLST', 'SLD', 'LEA', 'LEB', 'CED', 'CEI', 'PTC', 'SUM']);
+function rankForGuess(options) {
+  const special = (c) => c.promo || c.digital || SPECIAL_SETS.has(c.set.toUpperCase()) || ['memorabilia', 'promo', 'funny', 'box'].includes(c.set_type);
+  const price = (c) => Number((c.prices && (c.prices.usd || c.prices.usd_foil)) || 1e6);
+  return [...options].sort((a, b) => special(a) - special(b) || price(a) - price(b));
 }
 
 /** Fresh data for many cards at once (75 per request). Returns a map of id -> card. */

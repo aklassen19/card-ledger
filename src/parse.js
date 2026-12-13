@@ -30,7 +30,8 @@ function letters(s) {
  * Newer cards: "R 0123" over "MKM • EN"; older cards: "123/271 R" over "M20 • EN".
  */
 export function parseCollectorInfo(raw) {
-  const result = { set: null, number: null };
+  // numberSure: read as "123/271" or as a padded "0123", so not just a stray digit or a cut-off piece of one.
+  const result = { set: null, number: null, numberSure: false };
   if (!raw) return result;
   const text = raw.toUpperCase().replace(/[|]/g, 'I');
 
@@ -41,12 +42,14 @@ export function parseCollectorInfo(raw) {
   const slash = text.match(/(?:^|[^0-9])(\d{1,4})\s*\/\s*\d{1,4}(?!\d)/);
   if (slash) {
     result.number = String(parseInt(slash[1], 10));
+    result.numberSure = true;
   } else {
     for (const line of text.split('\n')) {
       if (result.set && line.includes(result.set)) continue;
       const m = line.match(/(?:^|[^0-9])(\d{1,4})(?!\d)/);
       if (m) {
         result.number = String(parseInt(m[1], 10));
+        result.numberSure = m[1].length >= 3;
         break;
       }
     }

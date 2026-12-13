@@ -28,7 +28,7 @@ const MIN_LEAD = 4;
  * Match the card at `rect` in the camera picture. Returns { confident, candidates: [{ name, set, number, distance }] }
  * or null when there's no fingerprint list.
  */
-export async function matchArt(video, rect) {
+export async function matchArt(video, rects, { snapshot = false } = {}) {
   const db = await loadArtDb();
   if (!db) return null;
   const c = matchArt.canvas || (matchArt.canvas = document.createElement('canvas'));
@@ -36,9 +36,25 @@ export async function matchArt(video, rect) {
   c.height = REF_H;
   const ctx = c.getContext('2d', { willReadFrequently: true });
   ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(video, rect.x, rect.y, rect.w, rect.h, 0, 0, REF_W, REF_H);
-  const fp = fingerprint(ctx.getImageData(0, 0, REF_W, REF_H).data, REF_W, REF_H);
-  const top = nearest(db.bin, fp, 8, 0.1);
+  // The card's outline is never found perfectly (it may catch the inner frame, or sit a little off).
+  // Try each likely outline, a bit larger and a bit smaller, and keep whichever matches best.
+  const tries = [];
+  for (const r of [].concat(rects).filter(Boolean)) {
+    for (const s of [1, 1.05, 0.95, 1.1]) {
+      const w = r.w * s;
+      const h = r.h * s;
+      tries.push({ x: r.x - (w - r.w) / 2, y: r.y - (h - r.h) / 2, w, h, s });
+    }
+  }
+  let fp = null;
+  let top = null;
+  let used = null;
+  for (const t of tries) {
+    ctx.drawImage(video, t.x, t.y, t.w, t.h, 0, 0, REF_W, REF_H);
+    const f = fingerprint(ctx.getImageData(0, 0, REF_W, REF_H).data, REF_W, REF_H);
+    const near = nearest(db.bin, f, 8, 0.1);
+    if (!top || near[0].distance < top[0].distance) { top = near; fp = f; used = t; }
+  }
   const candidates = top.map((t) => {
     const [name, set, number] = db.cards[t.index];
     return { name, set, number, distance: Math.round(t.distance * 10) / 10 };
@@ -46,7 +62,12 @@ export async function matchArt(video, rect) {
   const best = candidates[0];
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
-  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp };
+  let picture = null;
+  if (snapshot) {
+    ctx.drawImage(video, used.x, used.y, used.w, used.h, 0, 0, REF_W, REF_H);
+    picture = c.toDataURL('image/jpeg', 0.75);
+  }
+  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp, picture, outline: { index: tries.indexOf(used), scale: used.s } };
 }
 
 /**

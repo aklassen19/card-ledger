@@ -11,11 +11,13 @@ test('card names are cleaned of mana symbols and noise', () => {
 });
 
 test('set code and collector number, old and new card layouts', () => {
-  assert.deepEqual(parseCollectorInfo('146/249C\nM10+EN Christopher Moeller\n'), { set: 'M10', number: '146' });
-  assert.deepEqual(parseCollectorInfo('R 0123\nMKM • EN  Artist Name'), { set: 'MKM', number: '123' });
-  assert.deepEqual(parseCollectorInfo('R 0410\nCMM«+ EN Mike Bierek\n'), { set: 'CMM', number: '410' });
-  assert.deepEqual(parseCollectorInfo('C 0045\n2XM - EN'), { set: '2XM', number: '45' });
-  assert.deepEqual(parseCollectorInfo(''), { set: null, number: null });
+  assert.deepEqual(parseCollectorInfo('146/249C\nM10+EN Christopher Moeller\n'), { set: 'M10', number: '146', numberSure: true });
+  assert.deepEqual(parseCollectorInfo('R 0123\nMKM • EN  Artist Name'), { set: 'MKM', number: '123', numberSure: true });
+  assert.deepEqual(parseCollectorInfo('R 0410\nCMM«+ EN Mike Bierek\n'), { set: 'CMM', number: '410', numberSure: true });
+  assert.deepEqual(parseCollectorInfo('C 0045\n2XM - EN'), { set: '2XM', number: '45', numberSure: true });
+  // A lone digit (often a cut-off piece of a longer number) isn't trusted on its own.
+  assert.deepEqual(parseCollectorInfo('R 5\nMH3 • EN'), { set: 'MH3', number: '5', numberSure: false });
+  assert.deepEqual(parseCollectorInfo(''), { set: null, number: null, numberSure: false });
 });
 
 test('name similarity ignores punctuation and matches double-faced fronts', () => {

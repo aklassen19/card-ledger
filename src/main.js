@@ -44,7 +44,8 @@ function beep() {
   if (navigator.vibrate) navigator.vibrate(60);
 }
 
-const snapshotsOn = () => localStorage.getItem('scanSnapshots') === '1';
+// Snapshots in the scan log are on unless turned off: they are what makes a misread card diagnosable.
+const snapshotsOn = () => localStorage.getItem('scanSnapshots') !== '0';
 const cardRef = (c) => ({ scryfallId: c.id || c.scryfallId, name: c.name, set: String(c.set).toUpperCase(), number: c.collector_number || c.collectorNumber });
 
 function currentListId() {
@@ -184,7 +185,7 @@ async function renderScan() {
         const info = parseCollectorInfo(bottomText);
         const readSet = info.set;
         if (info.set) info.set = await sf.correctSetCode(info.set);
-        if (info.set && info.number) {
+        if (info.set && info.number && info.numberSure) {
           const card = await sf.cardBySetNumber(info.set, info.number).catch(() => null);
           if (card) return { crops, bottomText, readSet, nameText: '', name: '', ...info, direct: card };
         }
@@ -198,8 +199,9 @@ async function renderScan() {
 
       // 1. Recognize the art. The small print is then only needed to choose between printings with the same art.
       let found = null;
-      const art = await matchArt(video, shot.card).catch(() => null);
-      if (art) log.art = { confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3) };
+      const art = await matchArt(video, [shot.card, shot.located === 'edges' ? ocr.guideInVideo(video, guide) : null], { snapshot: snapshotsOn() }).catch(() => null);
+      if (art) log.art = { confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3), outline: art.outline };
+      if (art && art.picture && log.snapshots) log.snapshots.card = art.picture;
       if (art && art.confident) {
         const b = art.candidates[0];
         const base = await sf.cardBySetNumber(b.set, b.number).catch(() => null);
@@ -248,6 +250,11 @@ async function renderScan() {
         }
       }
       log.readMs = Math.round(performance.now() - t0);
+      // How well the scanned art agrees with the card found (closest of that card's artworks). Low = agrees.
+      if (found && art) {
+        const near = await closestArtForName(found.card.name, art.fp).catch(() => null);
+        if (near) found.artDistance = log.artDistance = near.distance;
+      }
       log.totalMs = Math.round(performance.now() - t0);
       log.match = found ? { ...cardRef(found.card), how: { 'name+art': 'name read, then closest of its artworks', art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
@@ -296,19 +303,44 @@ async function renderScan() {
     let armed = true; // ready to read; set again whenever something moves in the frame (a card taken away or put down)
     let lastAddedId = null;
     let tries = 0;
+    let pending = null; // a match seen once that still needs a second read to agree
+    let lastAdd = null; // { entry, at, sure }: the last card added, in case a better read follows at once
     timer = setInterval(async () => {
       if (busy || !video.videoWidth) return;
       const sig = ocr.signature(video, guide);
       const motion = ocr.difference(sig, prev);
       prev = sig;
       // Small shakes of a hand-held phone don't count as moving.
-      if (motion > 16) { armed = true; tries = 0; return; }
+      if (motion > 16) { armed = true; tries = 0; pending = null; return; }
       if (!armed) return;
       const found = await scanOnce();
       if (!auto) return;
       if (!found) { if (++tries >= 3) armed = false; return; } // e.g. the empty table between cards
       tries = 0;
+      // Add straight away only when the art clearly agrees with the card found. Otherwise read again,
+      // and add only once two reads in a row agree on the card.
+      const sure = found.artDistance != null && found.artDistance <= 38;
+      const key = found.card.oracle_id || found.card.name;
+      if (!sure && (!pending || pending !== key)) {
+        pending = key;
+        if (found.logId) db.updateScan(found.logId, { held: 'waiting for a second read to agree' });
+        return; // stays armed, so the next still frame reads again
+      }
+      pending = null;
       armed = false;
+      // A guess just added, and now a different, surer card for what is still the same card in the frame
+      // (the picture looks the same as when the guess was added): take the guess back out.
+      const sameView = lastAdd && ocr.difference(sig, lastAdd.sig) < 20;
+      if (lastAdd && !lastAdd.sure && sure && sameView && Date.now() - lastAdd.at < 5000 && lastAdd.entry.scryfallId !== found.card.id) {
+        const prevEntry = await db.getEntry(lastAdd.entry.id);
+        if (prevEntry) {
+          if (prevEntry.qty > 1) await db.putEntry({ ...prevEntry, qty: prevEntry.qty - 1 });
+          else await db.deleteEntry(prevEntry.id);
+          if (prevEntry.scanLogId) db.updateScan(prevEntry.scanLogId, { replacedBy: cardRef(found.card) });
+          addedCount = Math.max(0, addedCount - 1);
+        }
+        lastAddedId = null;
+      }
       // Never add the same printing twice in a row. A second copy can be added with + on the card.
       if (found.card.id === lastAddedId) {
         status.innerHTML = `<span class="pill same">Already added: ${esc(found.card.name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)}</span>`;
@@ -320,6 +352,7 @@ async function renderScan() {
       const summary = sf.summarize(found.card);
       const finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
       const entry = await db.addCard(currentListId(), summary, finish, 1);
+      lastAdd = { entry, at: Date.now(), sure, sig };
       if (found.logId) { entry.scanLogId = found.logId; await db.putEntry(entry); db.updateScan(found.logId, { added: true }); }
       beep();
       flash.classList.remove('go');
