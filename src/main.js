@@ -315,7 +315,9 @@ async function renderScan() {
         const options = found.options;
         status.querySelector('button').onclick = () => openCardSheet(card, { fixEntryId: entry.id, options, note: `This art was printed ${options.length} times. Tap yours.` });
       } else {
-        status.innerHTML = `<span class="pill">${summary.imageSmall ? `<img src="${esc(summary.imageSmall)}" alt="">` : ''}<b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
+        status.innerHTML = `<button class="pill">${summary.imageSmall ? `<img src="${esc(summary.imageSmall)}" alt="">` : ''}<b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))} <u>Change set</u></button>`;
+        const card = found.card;
+        status.querySelector('button').onclick = () => openCardSheet(card, { fixEntryId: entry.id, openPrints: true, note: 'Is this the right set? Tap yours below.' });
       }
       status.classList.add('added');
       showRecent(entry, finish);
@@ -331,7 +333,8 @@ function closeSheet() {
 
 // logId: the scan that found this card (to note whether it was right). fromSearch: the scan failed and the user searched.
 // fixEntryId: the user is replacing a wrongly scanned saved card.
-async function openCardSheet(card, { listId, note = '', logId = null, fromSearch = false, fixEntryId = null, options = null } = {}) {
+// openPrints: show the card's printings straight away (for changing the set of a saved card).
+async function openCardSheet(card, { listId, note = '', logId = null, fromSearch = false, fixEntryId = null, options = null, openPrints = false } = {}) {
   const originalId = card.id;
   let summary = sf.summarize(card);
   let finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
@@ -358,7 +361,7 @@ async function openCardSheet(card, { listId, note = '', logId = null, fromSearch
           <div class="seg">${summary.finishes.map((f) => `<button data-finish="${f}" class="${f === finish ? 'on' : ''}">${FINISH_LABEL[f] || f}</button>`).join('')}</div>
           <div class="qty"><button data-q="-1">−</button><span>${qty}</span><button data-q="1">+</button></div>
         </div>
-        ${fixEntryId ? `<button class="btn primary big wide" id="fixBtn">Replace with this card</button>` : `
+        ${fixEntryId ? `<button class="btn primary big wide" id="fixBtn">${openPrints || options ? `Use ${esc(summary.set)} #${esc(summary.collectorNumber)}` : 'Replace with this card'}</button>` : `
         <label class="list-pick">Add to <select id="sheetList">${lists.html}</select></label>
         <button class="btn primary big wide" id="addBtn">Add · ${money(sf.priceUsd(summary.prices, finish))} each</button>
         ${logId && !fromSearch ? `<a class="wrong" href="#/search?log=${logId}">Wrong card? Search for the right one</a>` : ''}`}
@@ -371,10 +374,16 @@ async function openCardSheet(card, { listId, note = '', logId = null, fromSearch
     if (fixBtn) fixBtn.onclick = async () => {
       const before = await db.getEntry(fixEntryId);
       const after = await db.replaceCard(fixEntryId, summary);
-      if (before.scanLogId) db.updateScan(before.scanLogId, { correction: { ...cardRef(summary), via: 'fixed saved card' } });
+      const sameCard = before.name === after.name;
+      if (before.scanLogId) db.updateScan(before.scanLogId, { correction: { ...cardRef(summary), via: sameCard ? 'changed set' : 'fixed saved card' } });
       closeSheet();
-      toast(`Fixed: now ${after.name}`);
-      location.hash = `#/entry/${fixEntryId}`;
+      toast(sameCard ? `Changed to ${after.set} #${after.collectorNumber}` : `Fixed: now ${after.name}`);
+      // While scanning, stay on the camera; elsewhere, show the updated card.
+      if ((location.hash || '#/scan').startsWith('#/scan')) {
+        const pill = document.querySelector('#status .pill');
+        if (pill) pill.innerHTML = `<b>✓ ${esc(after.name)}</b> ${esc(after.set)} #${esc(after.collectorNumber)} · ${money(sf.priceUsd(after.prices, after.finish))} (changed)`;
+      } else if (location.hash === `#/entry/${fixEntryId}`) route();
+      else location.hash = `#/entry/${fixEntryId}`;
     };
     const addBtn = document.getElementById('addBtn');
     if (addBtn) addBtn.onclick = async () => {
@@ -412,6 +421,7 @@ async function openCardSheet(card, { listId, note = '', logId = null, fromSearch
     };
     document.getElementById('prints').onclick = () => showPrints(null);
     if (options && options.length > 1) showPrints(options);
+    else if (openPrints) showPrints(null);
   }
   draw();
 }
@@ -651,12 +661,18 @@ async function renderEntry(id) {
           <a class="btn ghost" href="${esc(e.scryfallUri)}" target="_blank" rel="noopener">View on Scryfall</a>
           ${e.tcgplayerUri ? `<a class="btn ghost" href="${esc(e.tcgplayerUri)}" target="_blank" rel="noopener">Buy on TCGplayer</a>` : ''}
         </div>
+        <button class="btn primary wide" id="changeSet">Change set</button>
         <a class="btn ghost wide" href="#/search?fix=${e.id}">Wrong card? Fix it</a>
         <button class="btn danger wide" id="remove">Remove from list</button>
       </div>
     </div>`;
   view.querySelectorAll('.entry [data-finish]').forEach((el) => (el.onclick = async () => { e.finish = el.dataset.finish; await db.putEntry(e); route(); }));
   view.querySelectorAll('[data-q]').forEach((el) => (el.onclick = async () => { e.qty = Math.max(1, e.qty + Number(el.dataset.q)); await db.putEntry(e); route(); }));
+  document.getElementById('changeSet').onclick = async () => {
+    const card = await sf.cardById(e.scryfallId).catch(() => null);
+    if (!card) { toast('Couldn’t load this card’s printings'); return; }
+    openCardSheet(card, { fixEntryId: e.id, openPrints: true, note: 'Pick the set your copy is from.' });
+  };
   const cmd = document.getElementById('cmd');
   if (cmd) cmd.onclick = async () => {
     const on = !(here.commanders || []).includes(e.id);

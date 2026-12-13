@@ -48,6 +48,8 @@ export function cardBySetNumber(set, number) {
   return setNumberCache.get(key);
 }
 
+export const cardById = (id) => get(`/cards/${encodeURIComponent(id)}`, { allow404: true });
+
 export const cardByExactName = (name) => get(`/cards/named?exact=${encodeURIComponent(name)}`, { allow404: true });
 
 export const cardByFuzzyName = (name, set) =>
