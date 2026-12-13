@@ -90,12 +90,16 @@ export async function refreshCards(ids) {
 /**
  * Work out which card a scan shows.
  * Tries the exact printing from the set code and number first, then the name.
- * Returns { card, confidence: 'exact' | 'name' } or null.
+ * Returns { card, confidence: 'exact' | 'name' | 'number' } or null.
  */
 export async function identify({ name, set, number }) {
+  // A card found by set code and number whose name doesn't match what we read. Kept as a fallback, because
+  // special frames (Masterpieces, showcase, borderless) often defeat the name reading while the small print reads fine.
+  let byNumber = null;
   if (set && number) {
     const card = await cardBySetNumber(set, number);
     if (card && (!name || nameSimilarity(name, card.name) >= 0.6)) return { card, confidence: 'exact' };
+    byNumber = card;
   }
   const letters = (name || '').replace(/[^A-Za-z]/g, '');
   if (letters.length >= 3 && !/^(.)\1+$/i.test(letters)) {
@@ -112,6 +116,7 @@ export async function identify({ name, set, number }) {
       return { card, confidence: 'name' };
     }
   }
+  if (byNumber) return { card: byNumber, confidence: 'number' };
   return null;
 }
 

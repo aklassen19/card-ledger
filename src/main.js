@@ -167,7 +167,7 @@ async function renderScan() {
       Object.assign(log, { nameText, bottomText, parsed: { name, set, number } });
       const found = await sf.identify({ name, set, number });
       log.totalMs = Math.round(performance.now() - t0);
-      log.match = found ? { ...cardRef(found.card), how: found.confidence === 'exact' ? 'set and number' : 'name only' } : null;
+      log.match = found ? { ...cardRef(found.card), how: { exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
       if (!found) {
         status.innerHTML = `${esc(name ? `Couldn't match “${name}”.` : 'Couldn’t read the card. Hold it flat and fill the frame.')} <a href="#/search${logId ? `?log=${logId}` : ''}">Search instead</a>`;
@@ -187,7 +187,7 @@ async function renderScan() {
 
   scanBtn.onclick = async () => {
     const found = await scanOnce();
-    if (found && alive) openCardSheet(found.card, { listId: currentListId(), logId: found.logId, note: found.confidence === 'name' ? 'Matched by name only. Check the set below.' : '' });
+    if (found && alive) openCardSheet(found.card, { listId: currentListId(), logId: found.logId, note: found.confidence === 'name' ? 'Matched by name only. Check the set below.' : found.confidence === 'number' ? 'Matched by the set code and number (the name was hard to read). Check it’s right.' : '' });
   };
 
   // Auto mode: wait for a new card to be set down and held still, read it, add it, beep, repeat.
