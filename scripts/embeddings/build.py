@@ -178,12 +178,14 @@ q.tofile(f'{OUT}/emb.bin')
 with open(f'{OUT}/cards.json', 'w') as f:
     json.dump([[n, s, num] for n, s, num, _ in faces], f, separators=(',', ':'))
 try:
+    if os.environ.get('EMB_PUBLISH'):
+        raise RuntimeError('skipped when publishing (the int8 version loses too much accuracy)')
     from onnxruntime.quantization import quantize_dynamic, QuantType
     quantize_dynamic(f'{OUT}/model.onnx', f'{OUT}/model.int8.onnx', weight_type=QuantType.QUInt8)
 except Exception as e:
     print('int8 quantize failed:', e)
 sizes = {n: os.path.getsize(f'{OUT}/{n}') for n in os.listdir(OUT) if os.path.isfile(f'{OUT}/{n}')}
-meta = {'model': MODEL, 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'built': time.strftime('%Y-%m-%d'), 'sizes': sizes}
+meta = {'model': MODEL, 'built': time.strftime('%Y%m%d%H%M'), 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'sizes': sizes}
 json.dump(meta, open(f'{OUT}/meta.json', 'w'))
 summary(f'### AI art recognizer\n\n{MODEL}, {DIMS} numbers, {len(faces)} artworks. Files: ' + ', '.join(f'{n} {v / 1e6:.1f} MB' for n, v in sizes.items()))
 

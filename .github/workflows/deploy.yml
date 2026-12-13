@@ -54,6 +54,31 @@ jobs:
         with:
           path: .fp-cache
           key: fp-${{ github.run_id }}
+      # The AI art recognizer (see scripts/embeddings/build.py). Cached, so only new cards are processed.
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/embeddings/requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: .emb-cache
+          key: emb-${{ github.run_id }}
+          restore-keys: emb-
+      - name: Build AI art recognizer
+        # If this fails the app is still published; it then uses the fingerprints above.
+        continue-on-error: true
+        run: |
+          pip install -r scripts/embeddings/requirements.txt
+          python scripts/embeddings/build.py || { rm -rf public/emb; exit 1; }
+        env:
+          EMB_PUBLISH: '1'
+          EMB_LIMIT: ${{ inputs.fp_limit }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .emb-cache
+          key: emb-${{ github.run_id }}
       - run: npm run build
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3

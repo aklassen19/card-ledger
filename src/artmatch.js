@@ -30,10 +30,11 @@ const MIN_LEAD = 4;
  * or null when there's no fingerprint list.
  */
 // The AI recognizer's limits, on its own scale: distance = (1 − similarity) × 100.
-// Set from the self-check and AJ's scan logs; the log records distances so they can be adjusted.
-const AI_MAX_DISTANCE = 30;
+// From AJ's scan logs (77 real scans with known answers): right matches 13 to 58, the two wrong ones 43 and 50,
+// each less than 2 ahead of the next card. The log records distances so these can be adjusted.
+const AI_MAX_DISTANCE = 40;
 const AI_MIN_LEAD = 3;
-const AI_SURE = 25;
+const AI_SURE = 36;
 const FP_SURE = 38;
 
 /** Whether an art distance is close enough for Auto mode to add the card straight away. */

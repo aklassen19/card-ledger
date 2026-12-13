@@ -13,14 +13,16 @@ export function loadAi() {
     aiPromise = (async () => {
       if (localStorage.getItem('recognizer') === 'fingerprint') return null;
       const base = new URL('emb/', document.baseURI).href;
-      const meta = await fetch(`${base}meta.json`).then((r) => (r.ok ? r.json() : null));
+      // meta.json is always checked fresh; the other files carry its build date, so a phone never mixes
+      // last week's model with this week's art list.
+      const meta = await fetch(`${base}meta.json`, { cache: 'no-cache' }).then((r) => (r.ok ? r.json() : null));
       if (!meta) return null;
       const ort = await import('onnxruntime-web/wasm');
       ort.env.wasm.numThreads = 1; // GitHub Pages can't enable the cross-origin isolation threads need
       const [model, bin, cards] = await Promise.all([
-        fetch(`${base}model.onnx`).then((r) => r.arrayBuffer()),
-        fetch(`${base}emb.bin`).then((r) => r.arrayBuffer()),
-        fetch(`${base}cards.json`).then((r) => r.json()),
+        fetch(`${base}model.onnx?v=${meta.built}`).then((r) => r.arrayBuffer()),
+        fetch(`${base}emb.bin?v=${meta.built}`).then((r) => r.arrayBuffer()),
+        fetch(`${base}cards.json?v=${meta.built}`).then((r) => r.json()),
       ]);
       const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
       return { ort, session, emb: new Int8Array(bin), dims: meta.dims, cards, meta };
