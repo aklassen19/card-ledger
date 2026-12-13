@@ -127,10 +127,23 @@ async function renderScan() {
   let auto = false;
   let timer = null;
 
+  // iPhones stop the camera when the screen locks or the app goes to the background.
+  // Turn it off ourselves when hidden, and start the scan screen fresh when the app comes back.
+  const stopCamera = () => { if (stream) stream.getTracks().forEach((t) => t.stop()); };
+  const onVisibility = () => {
+    if (document.visibilityState === 'hidden') { clearInterval(timer); stopCamera(); }
+    else if (alive) route();
+  };
+  const onPageShow = (ev) => { if (ev.persisted && alive) route(); };
+  document.addEventListener('visibilitychange', onVisibility);
+  window.addEventListener('pageshow', onPageShow);
+
   leaveView = () => {
     alive = false;
     clearInterval(timer);
-    if (stream) stream.getTracks().forEach((t) => t.stop());
+    stopCamera();
+    document.removeEventListener('visibilitychange', onVisibility);
+    window.removeEventListener('pageshow', onPageShow);
   };
 
   try {
@@ -140,6 +153,10 @@ async function renderScan() {
     });
     if (!alive) { stream.getTracks().forEach((t) => t.stop()); return; }
     video.srcObject = stream;
+    // If the phone cuts the camera off (a call, Control Center, another app using it), start it again.
+    stream.getVideoTracks().forEach((t) => t.addEventListener('ended', () => {
+      if (alive && document.visibilityState === 'visible') route();
+    }));
     await video.play();
     status.textContent = 'Line the card up inside the frame';
   } catch (err) {
