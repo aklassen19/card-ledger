@@ -1,0 +1,55 @@
+# Experimental: builds the AI art recognizer (model + art list) and scores it on camera-like copies.
+# Run by hand from the Actions tab. Results go to the job summary and to the emb-build branch for testing.
+name: Build AI art recognizer
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: 'timm model name'
+        default: 'mobilenetv3_large_100.ra_in1k'
+      dims:
+        description: 'Numbers kept per artwork'
+        default: '256'
+      limit:
+        description: 'Only this many artworks (blank = all)'
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: scripts/embeddings/requirements.txt
+      - run: pip install -r scripts/embeddings/requirements.txt
+      - uses: actions/cache/restore@v4
+        with:
+          path: .emb-cache
+          key: emb-${{ github.run_id }}
+          restore-keys: emb-
+      - name: Build and self-check
+        run: python scripts/embeddings/build.py
+        env:
+          EMB_MODEL: ${{ inputs.model }}
+          EMB_DIMS: ${{ inputs.dims }}
+          EMB_LIMIT: ${{ inputs.limit }}
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: .emb-cache
+          key: emb-${{ github.run_id }}
+      - name: Save results to the emb-build branch
+        run: |
+          cd public/emb
+          git init -q -b emb-build
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -q -m "AI recognizer build ${{ github.run_id }}"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" emb-build

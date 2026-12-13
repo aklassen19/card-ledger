@@ -3,3 +3,5 @@ dist
 public/tesseract
 .fp-cache
 public/fp
+.emb-cache
+public/emb
