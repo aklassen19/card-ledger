@@ -9,6 +9,7 @@
 // Environment: FP_LIMIT=n processes only the first n cards (for a quick trial run).
 
 import { mkdirSync, readFileSync, writeFileSync, existsSync, appendFileSync } from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import sharp from 'sharp';
 import { fingerprint, nearest, REF_W, REF_H, FP_BYTES } from '../src/fingerprint.js';
 
@@ -48,7 +49,12 @@ const downloadKey = Object.keys(entry).find((k) => /download/i.test(k) && typeof
 console.log(`Bulk entry fields: ${Object.keys(entry).join(', ')}`);
 if (!downloadKey) throw new Error('No download address in the bulk-data entry');
 console.log(`Downloading ${entry.type} from ${entry[downloadKey]} (updated ${entry.updated_at})`);
-const cards = await fetchRetry(entry[downloadKey]);
+// Either a plain JSON array or gzipped JSON Lines (one card per line), depending on the field.
+let raw = await fetchRetry(entry[downloadKey], 'buffer');
+if (raw[0] === 0x1f && raw[1] === 0x8b) raw = gunzipSync(raw);
+const text = raw.toString('utf8').trim();
+const cards = text.startsWith('[') ? JSON.parse(text) : text.split('\n').filter(Boolean).map((line) => JSON.parse(line));
+console.log(`${cards.length} artworks listed`);
 
 const faces = [];
 for (const c of cards) {
