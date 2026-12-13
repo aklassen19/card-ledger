@@ -22,7 +22,7 @@ This file is the handoff: what exists, how it works, what we learned, and what t
 - **Speed:** Auto mode feels slower than AJ wants. One scan takes roughly 1–3 seconds on the iPhone, mostly text reading (Tesseract).
 - **Real-photo art matching is weaker than the self-test.** The self-test scores 97% correct, but real phone photos give larger distances (see "Scan log findings").
 
-**Agreed next step:** research a smarter recognition approach (see "Next steps"). AJ asked for this after the unstyled-page fix.
+**Next step:** the recognition research is done (see "Next steps"); building it waits on AJ's go-ahead.
 
 ---
 
@@ -156,7 +156,7 @@ npm run fingerprints   # build art fingerprints locally (downloads ~50k small im
 
 ## Next steps (ideas, best first)
 
-1. **Research a better recognizer (agreed with AJ).** Options to evaluate:
+1. **Better recognizer.** Research is done: [write-up](https://claude.ai/artifact/GQnEs3RLNefJfhVV1Frc6T). It recommends a small image-embedding model running in Safari, first tested without training against AJ's 488 logged scans. Not yet approved by AJ to build. Options considered:
    - A small image-embedding model (e.g. MobileNet/CLIP-style, via ONNX Runtime Web or TensorFlow.js) to replace the hand-made fingerprint. It should be much more robust to glare, angle and lighting, and needs testing for size and speed on iPhone.
    - A dedicated set-symbol matcher: crop the set symbol on the type line and match it against Scryfall's set-symbol SVGs. This could fix "right card, wrong set" without reading tiny text.
    - Faster text reading: a lighter OCR model, or reading only the small print once the art is known.
