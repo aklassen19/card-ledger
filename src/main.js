@@ -201,7 +201,7 @@ async function renderScan() {
       let found = null;
       const art = await matchArt(video, [shot.card, shot.located === 'edges' ? ocr.guideInVideo(video, guide) : null], { snapshot: snapshotsOn() }).catch(() => null);
       if (art) log.art = { confident: art.confident, lead: art.lead, top: art.candidates.slice(0, 3), outline: art.outline };
-      if (art && art.picture && log.snapshots) log.snapshots.card = art.picture;
+      if (art && art.picture && log.snapshots) { log.snapshots.card = art.picture; log.snapshots.wide = art.wide; }
       if (art && art.confident) {
         const b = art.candidates[0];
         const base = await sf.cardBySetNumber(b.set, b.number).catch(() => null);

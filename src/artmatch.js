@@ -63,11 +63,22 @@ export async function matchArt(video, rects, { snapshot = false } = {}) {
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
   let picture = null;
+  let wide = null;
   if (snapshot) {
     ctx.drawImage(video, used.x, used.y, used.w, used.h, 0, 0, REF_W, REF_H);
     picture = c.toDataURL('image/jpeg', 0.75);
+    // A larger, slightly wider copy too, so future recognizers can be tested on real scans.
+    const w = used.w * 1.2;
+    const h = used.h * 1.2;
+    const big = document.createElement('canvas');
+    big.width = 344;
+    big.height = 480;
+    const bctx = big.getContext('2d');
+    bctx.imageSmoothingQuality = 'high';
+    bctx.drawImage(video, used.x - (w - used.w) / 2, used.y - (h - used.h) / 2, w, h, 0, 0, big.width, big.height);
+    wide = big.toDataURL('image/jpeg', 0.8);
   }
-  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp, picture, outline: { index: tries.indexOf(used), scale: used.s } };
+  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp, picture, wide, outline: { index: tries.indexOf(used), scale: used.s } };
 }
 
 /**
