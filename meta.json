@@ -1,0 +1,1 @@
+{"model": "mobilenetv3_large_100.ra_in1k", "dims": 256, "input": [192, 256], "count": 50539, "built": "2026-12-13", "sizes": {"model.int8.onnx": 4748519, "emb.bin": 12937984, "model.onnx": 18113585, "cards.json": 1644798}}
