@@ -1,0 +1,157 @@
+// Reads text off the camera picture, on the phone, using Tesseract (no account or server needed).
+import { createWorker, PSM } from 'tesseract.js';
+
+let workerPromise;
+
+// The engine files are served by the app itself (copied into public/tesseract by scripts/copy-ocr.js).
+const base = new URL('tesseract/', document.baseURI).href;
+
+export function warmUp() {
+  if (!workerPromise) {
+    workerPromise = createWorker('eng', 1, {
+      workerPath: `${base}worker.min.js`,
+      corePath: base,
+      langPath: base,
+      workerBlobURL: false,
+    });
+    workerPromise.catch(() => { workerPromise = null; });
+  }
+  return workerPromise;
+}
+
+let queue = Promise.resolve();
+
+// One read at a time (the engine handles a single image at once).
+function read(canvas, psm = PSM.SINGLE_BLOCK) {
+  const job = queue.then(async () => {
+    const worker = await warmUp();
+    await worker.setParameters({ tessedit_pageseg_mode: psm, preserve_interword_spaces: '1' });
+    const { data } = await worker.recognize(canvas);
+    return { text: data.text || '', confidence: data.confidence || 0 };
+  });
+  queue = job.catch(() => {});
+  return job;
+}
+
+/** Read a region; if the result looks poor, try again with light and dark swapped (for light text on dark frames). */
+async function readBest(canvas, psm) {
+  const first = await read(canvas, psm);
+  if (first.confidence >= 70 && /[A-Za-z0-9]{3}/.test(first.text)) return first.text;
+  const second = await read(invert(canvas), psm);
+  return second.confidence > first.confidence ? second.text : first.text;
+}
+
+// The title is read as one line (block mode misses short names like "Sol Ring"); the small print as a block.
+export const readNameLine = (canvas) => readBest(canvas, PSM.SINGLE_LINE);
+export const readBottomText = (canvas) => readBest(canvas, PSM.SINGLE_BLOCK);
+
+function invert(src) {
+  const c = document.createElement('canvas');
+  c.width = src.width;
+  c.height = src.height;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(src, 0, 0);
+  const img = ctx.getImageData(0, 0, c.width, c.height);
+  for (let i = 0; i < img.data.length; i += 4) {
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = 255 - img.data[i];
+  }
+  ctx.putImageData(img, 0, 0);
+  return c;
+}
+
+// Where things sit on a card, as fractions of its width and height, with slack so the aim needn't be exact.
+const NAME_BOX = { x: 0.03, y: 0.01, w: 0.76, h: 0.13 };
+const BOTTOM_BOX = { x: 0.0, y: 0.875, w: 0.56, h: 0.125 };
+
+/** Map the on-screen guide frame to pixels in the camera picture (the video fills its box, cropped). */
+export function guideInVideo(video, guide) {
+  const vb = video.getBoundingClientRect();
+  const gb = guide.getBoundingClientRect();
+  const vw = video.videoWidth;
+  const vh = video.videoHeight;
+  const scale = Math.max(vb.width / vw, vb.height / vh);
+  const ox = (vb.width - vw * scale) / 2;
+  const oy = (vb.height - vh * scale) / 2;
+  return {
+    x: (gb.left - vb.left - ox) / scale,
+    y: (gb.top - vb.top - oy) / scale,
+    w: gb.width / scale,
+    h: gb.height / scale,
+  };
+}
+
+function cropFrom(video, card, box, targetHeight) {
+  const sx = card.x + box.x * card.w;
+  const sy = card.y + box.y * card.h;
+  const sw = box.w * card.w;
+  const sh = box.h * card.h;
+  const scale = Math.max(1, targetHeight / sh);
+  const c = document.createElement('canvas');
+  c.width = Math.round(sw * scale);
+  c.height = Math.round(sh * scale);
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.imageSmoothingQuality = 'high';
+  ctx.drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  cleanUp(ctx, c.width, c.height);
+  return c;
+}
+
+// Grey scale, stretch the contrast, and flip to dark-on-light if the text is light (black borders, dark frames).
+function cleanUp(ctx, w, h) {
+  const img = ctx.getImageData(0, 0, w, h);
+  const d = img.data;
+  const hist = new Uint32Array(256);
+  for (let i = 0; i < d.length; i += 4) {
+    const g = (d[i] * 299 + d[i + 1] * 587 + d[i + 2] * 114) / 1000;
+    d[i] = g;
+    hist[g | 0]++;
+  }
+  const n = w * h;
+  let lo = 0, hi = 255, acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc > n * 0.02) { lo = v; break; } }
+  acc = 0;
+  for (let v = 255; v >= 0; v--) { acc += hist[v]; if (acc > n * 0.02) { hi = v; break; } }
+  // Text is the minority of pixels, so if most of the area is dark, the text is probably light: flip it.
+  let median = 0;
+  acc = 0;
+  for (let v = 0; v < 256; v++) { acc += hist[v]; if (acc >= n / 2) { median = v; break; } }
+  const invert = median < (lo + hi) / 2;
+  const range = Math.max(1, hi - lo);
+  for (let i = 0; i < d.length; i += 4) {
+    let g = ((d[i] - lo) * 255) / range;
+    g = g < 0 ? 0 : g > 255 ? 255 : g;
+    if (invert) g = 255 - g;
+    d[i] = d[i + 1] = d[i + 2] = g;
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+/** Crop the title bar and the bottom-left small print out of the current camera picture. */
+export function captureRegions(video, guide) {
+  const card = guideInVideo(video, guide);
+  return {
+    name: cropFrom(video, card, NAME_BOX, 140),
+    bottom: cropFrom(video, card, BOTTOM_BOX, 170),
+  };
+}
+
+/** A tiny grey thumbnail of the card area, used to notice when a new card has been put down. */
+export function signature(video, guide) {
+  const card = guideInVideo(video, guide);
+  const c = signature.canvas || (signature.canvas = document.createElement('canvas'));
+  c.width = 24;
+  c.height = 34;
+  const ctx = c.getContext('2d', { willReadFrequently: true });
+  ctx.drawImage(video, card.x, card.y, card.w, card.h, 0, 0, 24, 34);
+  const d = ctx.getImageData(0, 0, 24, 34).data;
+  const out = new Uint8Array(24 * 34);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) out[j] = (d[i] + d[i + 1] + d[i + 2]) / 3;
+  return out;
+}
+
+export function difference(a, b) {
+  if (!a || !b) return 255;
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += Math.abs(a[i] - b[i]);
+  return s / a.length;
+}

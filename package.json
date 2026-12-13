@@ -1,0 +1,26 @@
+{
+  "name": "card-ledger",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "dev": "vite --host",
+    "build": "vite build",
+    "preview": "vite preview --host",
+    "predev": "node scripts/copy-ocr.js",
+    "prebuild": "node scripts/copy-ocr.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "devDependencies": {
+    "vite": "^8.4.2"
+  },
+  "dependencies": {
+    "@tesseract.js-data/eng": "^1.0.0",
+    "tesseract.js": "^7.0.0",
+    "write-excel-file": "^4.1.13"
+  },
+  "type": "module"
+}
