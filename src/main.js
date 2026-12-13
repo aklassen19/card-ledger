@@ -153,32 +153,27 @@ async function renderScan() {
     if (busy || !video.videoWidth) return null;
     busy = true;
     scanBtn.disabled = true;
-    if (!auto) status.textContent = 'Reading card…';
+    status.textContent = 'Reading card…';
     const t0 = performance.now();
     const log = { at: new Date().toISOString(), mode: auto ? 'auto' : 'tap', video: `${video.videoWidth}x${video.videoHeight}` };
     try {
       const crops = ocr.captureRegions(video, guide);
       if (snapshotsOn()) log.snapshots = { name: ocr.snapshot(crops.name), bottom: ocr.snapshot(crops.bottom) };
-      // Read the title and the small print at the same time. As soon as the small print is in,
-      // start looking that printing up while the title is still being read.
-      const namePromise = ocr.readNameLine(crops.name);
+      const nameText = await ocr.readNameLine(crops.name);
       const bottomText = await ocr.readBottomText(crops.bottom);
-      const { set, number } = parseCollectorInfo(bottomText);
-      if (set && number) sf.cardBySetNumber(set, number).catch(() => {}); // warms the lookup
-      const nameText = await namePromise;
       log.readMs = Math.round(performance.now() - t0);
       const name = cleanName(nameText);
+      const { set, number } = parseCollectorInfo(bottomText);
       Object.assign(log, { nameText, bottomText, parsed: { name, set, number } });
       const found = await sf.identify({ name, set, number });
       log.totalMs = Math.round(performance.now() - t0);
       log.match = found ? { ...cardRef(found.card), how: { exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
       if (!found) {
-        if (auto) return null; // keep showing the last card added; Auto quietly tries again
         status.innerHTML = `${esc(name ? `Couldn't match “${name}”.` : 'Couldn’t read the card. Hold it flat and fill the frame.')} <a href="#/search${logId ? `?log=${logId}` : ''}">Search instead</a>`;
         return null;
       }
-      if (!auto) status.textContent = `${found.card.name} · ${found.card.set.toUpperCase()} #${found.card.collector_number}`;
+      status.textContent = `${found.card.name} · ${found.card.set.toUpperCase()} #${found.card.collector_number}`;
       return { ...found, logId };
     } catch (err) {
       status.textContent = navigator.onLine ? `Problem: ${err.message}` : 'No internet connection.';
@@ -210,34 +205,26 @@ async function renderScan() {
     scanBtn.hidden = auto;
     if (auto) beep(); // also unlocks sound on iPhone, which needs a tap first
     clearInterval(timer);
-    status.classList.remove('added');
     if (!auto) { status.textContent = 'Line the card up inside the frame'; return; }
     status.textContent = 'Auto: put a card in the frame';
     let prev = null;
-    let armed = true; // ready to read; set again whenever something moves in the frame (a card taken away or put down)
-    let lastAddedId = null;
+    let lastScanned = null;
+    let stillFrames = 0;
+    let newCard = true;
     let tries = 0;
     timer = setInterval(async () => {
       if (busy || !video.videoWidth) return;
       const sig = ocr.signature(video, guide);
       const motion = ocr.difference(sig, prev);
       prev = sig;
-      // Small shakes of a hand-held phone don't count as moving.
-      if (motion > 16) { armed = true; tries = 0; return; }
-      if (!armed) return;
+      if (motion > 10) { stillFrames = 0; if (ocr.difference(sig, lastScanned) > 18) { newCard = true; tries = 0; } return; }
+      stillFrames++;
+      if (!newCard || stillFrames < 2) return;
       const found = await scanOnce();
-      if (!auto) return;
-      if (!found) { if (++tries >= 3) armed = false; return; } // e.g. the empty table between cards
-      tries = 0;
-      armed = false;
-      // Never add the same printing twice in a row. A second copy can be added with + on the card.
-      if (found.card.id === lastAddedId) {
-        status.innerHTML = `<span class="pill same">Already added: ${esc(found.card.name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)}</span>`;
-        status.classList.add('added');
-        if (found.logId) db.updateScan(found.logId, { skippedDuplicate: true });
-        return;
-      }
-      lastAddedId = found.card.id;
+      tries++;
+      if (!found) { if (tries >= 3) newCard = false; return; }
+      newCard = false;
+      lastScanned = sig;
       const summary = sf.summarize(found.card);
       const finish = summary.finishes.includes('nonfoil') ? 'nonfoil' : summary.finishes[0];
       const entry = await db.addCard(currentListId(), summary, finish, 1);
@@ -246,10 +233,9 @@ async function renderScan() {
       flash.classList.remove('go');
       void flash.offsetWidth;
       flash.classList.add('go');
-      status.innerHTML = `<span class="pill"><b>✓ ${esc(found.card.name)}</b> ${esc(found.card.set_name)} · ${esc(found.card.set.toUpperCase())} #${esc(found.card.collector_number)} · ${money(sf.priceUsd(summary.prices, finish))}</span>`;
-      status.classList.add('added');
+      status.textContent = `Added ${found.card.name} · next card`;
       showRecent(entry, finish);
-    }, 150);
+    }, 300);
   };
 }
 

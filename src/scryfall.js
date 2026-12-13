@@ -34,19 +34,8 @@ async function post(path, body) {
   return res.json();
 }
 
-// Remembered for a while, so the early lookup made while the title is still being read gets reused.
-const setNumberCache = new Map();
-export function cardBySetNumber(set, number) {
-  const key = `${set.toLowerCase()}/${number}`;
-  if (!setNumberCache.has(key)) {
-    const p = get(`/cards/${encodeURIComponent(set.toLowerCase())}/${encodeURIComponent(number)}`, { allow404: true });
-    setNumberCache.set(key, p);
-    p.catch(() => setNumberCache.delete(key));
-    setTimeout(() => setNumberCache.delete(key), 10 * 60 * 1000);
-    if (setNumberCache.size > 300) setNumberCache.delete(setNumberCache.keys().next().value);
-  }
-  return setNumberCache.get(key);
-}
+export const cardBySetNumber = (set, number) =>
+  get(`/cards/${encodeURIComponent(set.toLowerCase())}/${encodeURIComponent(number)}`, { allow404: true });
 
 export const cardByFuzzyName = (name, set) =>
   get(`/cards/named?fuzzy=${encodeURIComponent(name)}${set ? `&set=${encodeURIComponent(set.toLowerCase())}` : ''}`, { allow404: true });
