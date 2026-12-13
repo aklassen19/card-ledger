@@ -4,7 +4,7 @@ import * as sf from './scryfall.js';
 import * as ocr from './ocr.js';
 import { cleanName, parseCollectorInfo } from './parse.js';
 import { toCsv, toXlsxBlob, deliver } from './export.js';
-import { loadArtDb, matchArt } from './artmatch.js';
+import { loadArtDb, matchArt, closestArtForName } from './artmatch.js';
 
 const view = document.getElementById('view');
 const sheetRoot = document.getElementById('sheet');
@@ -230,10 +230,26 @@ async function renderScan() {
         Object.assign(log, { nameText, bottomText, parsed: { name, set, number, readSet: r.readSet } });
         found = r.direct ? { card: r.direct, confidence: 'direct' } : await sf.identify({ name, set, number });
         if (!found) log.failName = name;
+        // The name is known, but which version? Unless the small print named the exact printing, compare the
+        // scanned art with every artwork of this card and take the closest, then pick among its printings.
+        const exactPrint = found && found.card.set.toUpperCase() === set && found.card.collector_number.replace(/^0+/, '') === number;
+        if (found && !exactPrint && art) {
+          const near = await closestArtForName(found.card.name, art.fp);
+          if (near) {
+            log.artForName = near;
+            const base = await sf.cardBySetNumber(near.set, near.number).catch(() => null);
+            if (base) {
+              const pick = await sf.pickSameArtPrinting(base, set, number);
+              found = pick.card
+                ? { card: pick.card, confidence: 'name+art' }
+                : { card: pick.options[0], confidence: 'art-guess', options: pick.options };
+            }
+          }
+        }
       }
       log.readMs = Math.round(performance.now() - t0);
       log.totalMs = Math.round(performance.now() - t0);
-      log.match = found ? { ...cardRef(found.card), how: { art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
+      log.match = found ? { ...cardRef(found.card), how: { 'name+art': 'name read, then closest of its artworks', art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
       const logId = await db.addScan(log).catch(() => null);
       if (!found) {
         if (auto) return null; // keep showing the last card added; Auto quietly tries again

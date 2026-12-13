@@ -1,6 +1,6 @@
 // Recognize a card by its art: compare the camera picture's fingerprint with the list built weekly from
 // Scryfall's images (public/fp, made by scripts/build-fingerprints.mjs).
-import { fingerprint, nearest, REF_W, REF_H } from './fingerprint.js';
+import { fingerprint, nearest, distance, REF_W, REF_H, FP_BYTES } from './fingerprint.js';
 
 let dbPromise = null;
 
@@ -46,5 +46,32 @@ export async function matchArt(video, rect) {
   const best = candidates[0];
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
-  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates };
+  return { confident: best.distance <= MAX_DISTANCE && lead >= MIN_LEAD, lead, candidates, fp };
+}
+
+/**
+ * Once the card's name is known (from reading the title), the closest of that card's own artworks.
+ * Cards often have many different artworks; this picks the one that looks like the scanned card.
+ */
+export async function closestArtForName(name, fp) {
+  const db = await loadArtDb();
+  if (!db || !fp) return null;
+  if (!db.byName) {
+    db.byName = new Map();
+    db.cards.forEach(([n], i) => {
+      const k = n.toLowerCase();
+      if (!db.byName.has(k)) db.byName.set(k, []);
+      db.byName.get(k).push(i);
+    });
+  }
+  const names = [name, ...String(name).split(' // ')].map((n) => n.toLowerCase());
+  const indices = [...new Set(names.flatMap((n) => db.byName.get(n) || []))];
+  let best = null;
+  for (const i of indices) {
+    const d = distance(db.bin, i * FP_BYTES, fp, 0, 0.1);
+    if (!best || d < best.distance) best = { index: i, distance: d };
+  }
+  if (!best) return null;
+  const [n, set, number] = db.cards[best.index];
+  return { name: n, set, number, distance: Math.round(best.distance * 10) / 10, artworks: indices.length };
 }
