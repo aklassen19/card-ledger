@@ -87,6 +87,14 @@ Every card belongs to exactly one place: Binder, one deck, or Trade / Sell. It c
 - **Results:** on 77 real scans from AJ's logs, 75 were the right card (2 misses, both under 2 points of lead), compared with about 85% for the fingerprints on the same pictures. On synthetic camera copies the model scores 93% right name first. About 0.1 s per card in desktop Chrome; phone speed still needs confirming.
 - `.github/workflows/embeddings.yml` (manual) builds a trial with any timm model and pushes the files plus test pictures to the `emb-build` branch for offline scoring. The next step if accuracy needs more is fine-tuning on Scryfall art with photo-style damage (see the research link below).
 
+### Trained recognizer (live since 14 Dec 2026, morning)
+
+- The off-the-shelf model got only about half of AJ's sleeved, hazy photos right. `scripts/embeddings/train.py` (run by `.github/workflows/train.yml`, by hand, free on GitHub CPUs) teaches it on phone-like copies of every artwork (`augment.py`: sleeve border, tilt, off framing, haze, glare, colour cast, foil sheen, blur, JPEG). It uses normalized softmax with a margin, one class per artwork, a 256-number head and no PCA, at an input size of 224×168. It resumes from its checkpoint in the Actions cache.
+- First run: 7 passes over 50,539 artworks in about 4.5 hours. Result: `scripts/embeddings/finetuned.pt`, which deploy uses through `EMB_WEIGHTS`. The self-check on phone-like copies scores 86% right name first (the off-the-shelf model got about 63% on the same kind of test).
+- On 122 of AJ's logged pictures: hard sleeved cards went from 0 of 9 right to 8 of 9. With confidence set at distance ≤ 55, it accepted 96 and got 95 right (the one miss was probably a wrong label).
+- Confidence limits now travel with the art list (`meta.json` → `limits`), so a retrained model brings its own.
+- To improve it further, run "Train AI art recognizer" again (it continues training), score the result against the logs, and replace `finetuned.pt`.
+
 ## How a scan works
 
 `scanOnce` in `src/main.js`:
