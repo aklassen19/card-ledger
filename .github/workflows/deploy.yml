@@ -74,6 +74,8 @@ jobs:
         env:
           EMB_PUBLISH: '1'
           EMB_LIMIT: ${{ inputs.fp_limit }}
+          # The network trained on phone-like photos (train.yml); replace this file to publish a newer one.
+          EMB_WEIGHTS: scripts/embeddings/finetuned.pt
       - uses: actions/cache/save@v4
         if: always()
         with:

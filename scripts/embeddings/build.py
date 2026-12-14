@@ -222,7 +222,10 @@ try:
 except Exception as e:
     print('int8 quantize failed:', e)
 sizes = {n: os.path.getsize(f'{OUT}/{n}') for n in os.listdir(OUT) if os.path.isfile(f'{OUT}/{n}')}
-meta = {'model': MODEL + (' trained' if WEIGHTS else ''), 'built': time.strftime('%Y%m%d%H%M'), 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'sizes': sizes}
+# Confidence limits for the app (distance = (1 - similarity) x 100). Trained network: from AJ's logged
+# pictures, right matches 17 to 65, and below 55 only 1 wrong in 96 (and that label was likely wrong itself).
+limits = {'max': 55, 'lead': 2, 'farMax': 60, 'farLead': 6, 'sure': 50} if WEIGHTS else {'max': 40, 'lead': 3, 'farMax': 50, 'farLead': 8, 'sure': 36}
+meta = {'model': MODEL + (' trained' if WEIGHTS else ''), 'limits': limits, 'built': time.strftime('%Y%m%d%H%M'), 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'sizes': sizes}
 json.dump(meta, open(f'{OUT}/meta.json', 'w'))
 summary(f'### AI art recognizer\n\n{MODEL}{" (trained)" if WEIGHTS else ""}, {DIMS} numbers, {len(faces)} artworks. Files: ' + ', '.join(f'{n} {v / 1e6:.1f} MB' for n, v in sizes.items()))
 

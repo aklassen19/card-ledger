@@ -42,7 +42,8 @@ const AI_SURE = 36;
 const FP_SURE = 38;
 
 /** Whether an art distance is close enough for Auto mode to add the card straight away. */
-export const artSure = (distance, kind) => distance != null && distance <= (kind === 'ai' ? AI_SURE : FP_SURE);
+let aiLimits = { max: AI_MAX_DISTANCE, lead: AI_MIN_LEAD, farMax: AI_FAR_DISTANCE, farLead: AI_FAR_LEAD, sure: AI_SURE };
+export const artSure = (distance, kind) => distance != null && distance <= (kind === 'ai' ? aiLimits.sure : FP_SURE);
 
 /** Which recognizer is in use: 'ai' if the model loaded, else 'fingerprint' (or null if neither). */
 export async function recognizer() {
@@ -51,6 +52,8 @@ export async function recognizer() {
 }
 
 async function matchAi(ai, video, rects) {
+  // The art list's build says how far to trust its own model (the trained one is much surer of itself).
+  if (ai.meta && ai.meta.limits) aiLimits = { ...aiLimits, ...ai.meta.limits };
   let top = null;
   let e = null;
   let used = null;
@@ -66,7 +69,7 @@ async function matchAi(ai, video, rects) {
   const best = candidates[0];
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
-  return { kind: 'ai', confident: (best.distance <= AI_MAX_DISTANCE && lead >= AI_MIN_LEAD) || (best.distance <= AI_FAR_DISTANCE && lead >= AI_FAR_LEAD), lead, candidates, fp: { ai: e }, used, tries: [used] };
+  return { kind: 'ai', confident: (best.distance <= aiLimits.max && lead >= aiLimits.lead) || (best.distance <= aiLimits.farMax && lead >= aiLimits.farLead), lead, candidates, fp: { ai: e }, used, tries: [used] };
 }
 
 export async function matchArt(video, rects, { snapshot = false } = {}) {
