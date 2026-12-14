@@ -32,8 +32,12 @@ const MIN_LEAD = 4;
 // The AI recognizer's limits, on its own scale: distance = (1 − similarity) × 100.
 // From AJ's scan logs (77 real scans with known answers): right matches 13 to 58, the two wrong ones 43 and 50,
 // each less than 2 ahead of the next card. The log records distances so these can be adjusted.
+// Also trusted: a further match that is far ahead of every other card (AJ's log: right cards at 42 to 48 with
+// leads of 9 to 16, while wrong ones were never more than 2 ahead).
 const AI_MAX_DISTANCE = 40;
 const AI_MIN_LEAD = 3;
+const AI_FAR_DISTANCE = 50;
+const AI_FAR_LEAD = 8;
 const AI_SURE = 36;
 const FP_SURE = 38;
 
@@ -62,7 +66,7 @@ async function matchAi(ai, video, rects) {
   const best = candidates[0];
   const rival = candidates.find((x) => x.name !== best.name);
   const lead = rival ? rival.distance - best.distance : 99;
-  return { kind: 'ai', confident: best.distance <= AI_MAX_DISTANCE && lead >= AI_MIN_LEAD, lead, candidates, fp: { ai: e }, used, tries: [used] };
+  return { kind: 'ai', confident: (best.distance <= AI_MAX_DISTANCE && lead >= AI_MIN_LEAD) || (best.distance <= AI_FAR_DISTANCE && lead >= AI_FAR_LEAD), lead, candidates, fp: { ai: e }, used, tries: [used] };
 }
 
 export async function matchArt(video, rects, { snapshot = false } = {}) {

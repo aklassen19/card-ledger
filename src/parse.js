@@ -37,6 +37,11 @@ export function parseCollectorInfo(raw) {
 
   const setMatch = text.match(new RegExp(`\\b([A-Z0-9]{3,5})\\b[^A-Z0-9\\n]{0,4}(?:${LANGS})\\b`));
   if (setMatch && /[A-Z]/.test(setMatch[1])) result.set = fixSetCode(setMatch[1]);
+  // The set code run into the language code, as in "MH1EN" or "RNAEN".
+  if (!result.set) {
+    const glued = text.match(new RegExp(`(?:^|[^A-Z0-9])([A-Z0-9]{3})(?:${LANGS})\\b`));
+    if (glued && /[A-Z]/.test(glued[1])) result.set = fixSetCode(glued[1]);
+  }
 
   // Prefer "123/271" style; otherwise the first 1-4 digit number on a line that is not the set line.
   const slash = text.match(/(?:^|[^0-9])(\d{1,4})\s*\/\s*\d{1,4}(?!\d)/);

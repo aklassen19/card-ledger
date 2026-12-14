@@ -168,7 +168,11 @@ async function renderScan() {
   }
   ocr.warmUp().catch(() => {});
   sf.loadSetCodes().catch(() => {});
-  recognizer();
+  status.textContent += ' Loading the card recognizer…';
+  recognizer().then((kind) => {
+    if (!alive || status.classList.contains('added') || !/Loading the card recognizer/.test(status.textContent)) return;
+    status.textContent = `Hold the card inside the frame. It doesn’t need to line up exactly. (${kind === 'ai' ? 'AI matcher ready' : kind ? 'Basic matcher' : 'Reading text only'})`;
+  });
 
   async function scanOnce() {
     if (busy || !video.videoWidth) return null;
@@ -229,7 +233,7 @@ async function renderScan() {
           r = await readCrops({ located: 'frame', ...ocr.regionsFromRect(video, ocr.guideInVideo(video, guide)) });
         }
         const { nameText, bottomText, name, set, number } = r;
-        Object.assign(log, { nameText, bottomText, parsed: { name, set, number, readSet: r.readSet } });
+        Object.assign(log, { nameText, bottomText, parsed: { name, set, number, numberSure: r.numberSure, readSet: r.readSet } });
         found = r.direct ? { card: r.direct, confidence: 'direct' } : await sf.identify({ name, set, number });
         if (!found) log.failName = name;
         // The name is known, but which version? Unless the small print named the exact printing, compare the
@@ -254,6 +258,15 @@ async function renderScan() {
       if (found && art) {
         const near = await closestArtForName(found.card.name, art.fp).catch(() => null);
         if (near) { found.artDistance = log.artDistance = near.distance; found.artSure = artSure(near.distance, art.kind); }
+      }
+      // Sure enough for Auto to add at once: the art clearly agrees; or a confident art match found this card;
+      // or the small print gave the set and number exactly as printed (number with its "/total", set code read
+      // without needing correction).
+      if (found) {
+        const p = log.parsed || {};
+        const artFound = art && art.confident && found.confidence && found.confidence.startsWith('art');
+        const exactPrint = found.confidence === 'direct' && p.readSet && p.readSet === p.set; // direct needs a sure number
+        found.sure = log.sure = !!(found.artSure || artFound || exactPrint);
       }
       log.totalMs = Math.round(performance.now() - t0);
       log.match = found ? { ...cardRef(found.card), how: { 'name+art': 'name read, then closest of its artworks', art: 'art (only printing with this art)', 'art+print': 'art, then small print for the printing', 'art-guess': 'art; printing guessed', direct: 'set and number (title not needed)', exact: 'name with set and number', name: 'name only', number: 'set and number only' }[found.confidence] } : null;
@@ -311,18 +324,19 @@ async function renderScan() {
       const motion = ocr.difference(sig, prev);
       prev = sig;
       // Small shakes of a hand-held phone don't count as moving.
-      if (motion > 16) { armed = true; tries = 0; pending = null; return; }
+      if (motion > 16) { armed = true; tries = 0; return; }
       if (!armed) return;
       const found = await scanOnce();
       if (!auto) return;
-      if (!found) { if (++tries >= 3) armed = false; return; } // e.g. the empty table between cards
+      if (!found) { if (++tries >= 8) armed = false; return; } // e.g. the empty table between cards
       tries = 0;
       // Add straight away only when the art clearly agrees with the card found. Otherwise read again,
       // and add only once two reads in a row agree on the card.
-      const sure = !!found.artSure;
+      // Not sure: wait until another read (within a few seconds, failed reads in between are fine) agrees.
+      const sure = !!found.sure;
       const key = found.card.oracle_id || found.card.name;
-      if (!sure && (!pending || pending !== key)) {
-        pending = key;
+      if (!sure && (!pending || pending.key !== key || Date.now() - pending.at > 8000)) {
+        pending = { key, at: Date.now() };
         if (found.logId) db.updateScan(found.logId, { held: 'waiting for a second read to agree' });
         return; // stays armed, so the next still frame reads again
       }
