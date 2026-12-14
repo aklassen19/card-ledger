@@ -152,7 +152,9 @@ class Trained(torch.nn.Module):
     def __init__(self, model_name):
         super().__init__()
         self.net = timm.create_model(model_name, pretrained=False, num_classes=0)
-        self.head = torch.nn.Linear(self.net.num_features, 256)
+        with torch.no_grad():  # feature count after the final layers (not always num_features)
+            feat = self.net.eval()(torch.zeros(1, 3, 64, 64)).shape[1]
+        self.head = torch.nn.Linear(feat, 256)
         self.register_buffer('m', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
         self.register_buffer('s', torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
 
