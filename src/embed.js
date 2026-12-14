@@ -3,8 +3,6 @@
 // by scripts/embeddings/build.py). The picture recipe here must match art_input() in that script.
 import { REF_W, REF_H, ART } from './fingerprint.js';
 
-const IN_W = 256;
-const IN_H = 192;
 let aiPromise = null;
 
 /** Load the model and the art list once. Resolves to null if they aren't available. */
@@ -25,7 +23,8 @@ export function loadAi() {
         fetch(`${base}cards.json?v=${meta.built}`).then((r) => r.json()),
       ]);
       const session = await ort.InferenceSession.create(model, { executionProviders: ['wasm'], graphOptimizationLevel: 'all' });
-      return { ort, session, emb: new Int8Array(bin), dims: meta.dims, cards, meta };
+      const [inH, inW] = meta.input || [192, 256];
+      return { ort, session, emb: new Int8Array(bin), dims: meta.dims, cards, meta, inW, inH };
     })().catch((err) => {
       console.warn('AI recognizer unavailable', err);
       return null;
@@ -38,14 +37,15 @@ const card = document.createElement('canvas');
 card.width = REF_W;
 card.height = REF_H;
 const art = document.createElement('canvas');
-art.width = IN_W;
-art.height = IN_H;
 
 /** The 256 numbers for the card at rect r in the camera picture (or any drawable). */
 export async function embed(ai, source, r) {
   const cctx = card.getContext('2d');
   cctx.imageSmoothingQuality = 'high';
   cctx.drawImage(source, r.x, r.y, r.w, r.h, 0, 0, REF_W, REF_H);
+  const IN_W = ai.inW;
+  const IN_H = ai.inH;
+  if (art.width !== IN_W || art.height !== IN_H) { art.width = IN_W; art.height = IN_H; }
   const actx = art.getContext('2d', { willReadFrequently: true });
   actx.imageSmoothingQuality = 'high';
   actx.drawImage(card, ART.x * REF_W, ART.y * REF_H, ART.w * REF_W, ART.h * REF_H, 0, 0, IN_W, IN_H);

@@ -24,17 +24,23 @@ import timm
 from PIL import Image, ImageDraw, ImageEnhance, ImageFilter
 
 MODEL = os.environ.get('EMB_MODEL', 'mobilenetv3_large_100.ra_in1k')
+# The trained network from train.py, if there is one: used as is (no PCA), at its own picture size.
+WEIGHTS = os.environ.get('EMB_WEIGHTS') or ''
+WEIGHTS = WEIGHTS if WEIGHTS and os.path.exists(WEIGHTS) else ''
 DIMS = int(os.environ.get('EMB_DIMS', '256'))
 LIMIT = int(os.environ.get('EMB_LIMIT') or 0) or None
 OUT = 'public/emb'
 TEST = 'emb-test'  # not published with the app
 IMG_CACHE = '.emb-cache/img'
-FEAT_CACHE = f".emb-cache/feat-{MODEL.replace('/', '_')}.npz"
+TAG = MODEL.replace('/', '_')
+if WEIGHTS:
+    TAG = 'ft-' + hashlib.sha1(open(WEIGHTS, 'rb').read()).hexdigest()[:12]
+FEAT_CACHE = f'.emb-cache/feat-{TAG}.npz'
 UA = {'User-Agent': 'CardLedger/1.0 (personal card collection app)', 'Accept': '*/*'}
 SKIP_LAYOUTS = {'art_series', 'token', 'double_faced_token', 'emblem', 'vanguard', 'scheme', 'planar'}
 REF_W, REF_H = 146, 204
 ART = (0.08, 0.11, 0.84, 0.45)
-IN_W, IN_H = 256, 192
+IN_W, IN_H = (224, 168) if WEIGHTS else (256, 192)
 torch.set_num_threads(os.cpu_count() or 4)
 
 
@@ -105,6 +111,7 @@ with ThreadPoolExecutor(12) as ex:
     ok = list(ex.map(fetch, faces))
 faces = [f for f, k in zip(faces, ok) if k]
 print(f'images ready: {len(faces)} in {time.time() - t0:.0f}s', flush=True)
+json.dump([[n, s_, num, f'{IMG_CACHE}/{img_key(u)}.jpg'] for n, s_, num, u in faces], open('.emb-cache/faces.json', 'w'))
 
 
 def load_card(face):
@@ -140,8 +147,32 @@ class Wrapped(torch.nn.Module):
         return e / e.norm(dim=1, keepdim=True)
 
 
-net = timm.create_model(MODEL, pretrained=True, num_classes=0).eval()
-probe = Wrapped(net, torch.zeros(1), torch.zeros(1))
+class Trained(torch.nn.Module):
+    """Same layout as train.py's Net: network + 256-number head, output already normalized."""
+    def __init__(self, model_name):
+        super().__init__()
+        self.net = timm.create_model(model_name, pretrained=False, num_classes=0)
+        self.head = torch.nn.Linear(self.net.num_features, 256)
+        self.register_buffer('m', torch.tensor([0.485, 0.456, 0.406]).view(1, 3, 1, 1))
+        self.register_buffer('s', torch.tensor([0.229, 0.224, 0.225]).view(1, 3, 1, 1))
+
+    def raw(self, x):
+        return self.forward(x)
+
+    def forward(self, x):
+        return torch.nn.functional.normalize(self.head(self.net((x - self.m) / self.s)), dim=1)
+
+
+if WEIGHTS:
+    ck = torch.load(WEIGHTS, weights_only=False)
+    MODEL = ck['model']
+    probe = Trained(MODEL)
+    probe.load_state_dict(ck['model_state'])
+    probe.eval()
+    print(f'using trained weights {WEIGHTS} ({ck.get("state")})', flush=True)
+else:
+    net = timm.create_model(MODEL, pretrained=True, num_classes=0).eval()
+    probe = Wrapped(net, torch.zeros(1), torch.zeros(1))
 cache = dict(np.load(FEAT_CACHE)) if os.path.exists(FEAT_CACHE) else {}
 keys = [img_key(f[3]) for f in faces]
 todo = [i for i, k in enumerate(keys) if k not in cache]
@@ -162,17 +193,20 @@ feats = np.stack([cache[k] for k in keys]).astype(np.float32)
 feats /= np.linalg.norm(feats, axis=1, keepdims=True)
 print(f'features {feats.shape} in {time.time() - t0:.0f}s', flush=True)
 
-# ---------- 4. PCA baked into the model ----------
+# ---------- 4. PCA baked into the model (not needed for the trained network) ----------
 mean = feats.mean(0)
 u, s, vt = np.linalg.svd(feats[np.random.RandomState(0).choice(len(feats), min(20000, len(feats)), replace=False)] - mean, full_matrices=False)
 proj = vt[:DIMS].T.astype(np.float32)
+if WEIGHTS:
+    mean = np.zeros_like(mean)
+    proj = np.eye(feats.shape[1], dtype=np.float32)
 emb = (feats - mean) @ proj
 emb /= np.linalg.norm(emb, axis=1, keepdims=True)
 q = np.clip(np.round(emb * 127), -127, 127).astype(np.int8)
 
 os.makedirs(TEST, exist_ok=True)
 os.makedirs(OUT, exist_ok=True)
-model = Wrapped(net, torch.from_numpy(mean).view(1, -1), torch.from_numpy(proj)).eval()
+model = probe if WEIGHTS else Wrapped(net, torch.from_numpy(mean).view(1, -1), torch.from_numpy(proj)).eval()
 torch.onnx.export(model, torch.zeros(1, 3, IN_H, IN_W), f'{OUT}/model.onnx', input_names=['image'], output_names=['embedding'],
                   opset_version=17, dynamo=False, dynamic_axes={'image': {0: 'n'}, 'embedding': {0: 'n'}})
 q.tofile(f'{OUT}/emb.bin')
@@ -186,9 +220,9 @@ try:
 except Exception as e:
     print('int8 quantize failed:', e)
 sizes = {n: os.path.getsize(f'{OUT}/{n}') for n in os.listdir(OUT) if os.path.isfile(f'{OUT}/{n}')}
-meta = {'model': MODEL, 'built': time.strftime('%Y%m%d%H%M'), 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'sizes': sizes}
+meta = {'model': MODEL + (' trained' if WEIGHTS else ''), 'built': time.strftime('%Y%m%d%H%M'), 'dims': DIMS, 'input': [IN_H, IN_W], 'count': len(faces), 'sizes': sizes}
 json.dump(meta, open(f'{OUT}/meta.json', 'w'))
-summary(f'### AI art recognizer\n\n{MODEL}, {DIMS} numbers, {len(faces)} artworks. Files: ' + ', '.join(f'{n} {v / 1e6:.1f} MB' for n, v in sizes.items()))
+summary(f'### AI art recognizer\n\n{MODEL}{" (trained)" if WEIGHTS else ""}, {DIMS} numbers, {len(faces)} artworks. Files: ' + ', '.join(f'{n} {v / 1e6:.1f} MB' for n, v in sizes.items()))
 
 # ---------- 5. self-check on camera-like copies ----------
 rng = random.Random(7)
@@ -226,6 +260,9 @@ def camera_copy(card):
     return Image.open(buf).convert('RGB').resize((REF_W, REF_H), Image.BILINEAR)
 
 
+sys.path.insert(0, os.path.dirname(__file__))
+from augment import phone_photo
+camera_copy = lambda card: phone_photo(card, rng)
 sample = rng.sample(range(len(faces)), min(500, len(faces)))
 truth = []
 xs = []
