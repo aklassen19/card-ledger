@@ -171,6 +171,7 @@ emb /= np.linalg.norm(emb, axis=1, keepdims=True)
 q = np.clip(np.round(emb * 127), -127, 127).astype(np.int8)
 
 os.makedirs(TEST, exist_ok=True)
+os.makedirs(OUT, exist_ok=True)
 model = Wrapped(net, torch.from_numpy(mean).view(1, -1), torch.from_numpy(proj)).eval()
 torch.onnx.export(model, torch.zeros(1, 3, IN_H, IN_W), f'{OUT}/model.onnx', input_names=['image'], output_names=['embedding'],
                   opset_version=17, dynamo=False, dynamic_axes={'image': {0: 'n'}, 'embedding': {0: 'n'}})
